@@ -48,16 +48,27 @@ function sandbox({ manifest = true, binary = true } = {}) {
   }
 
   if (binary) {
-    // The fake native binary is a copy of the running Node executable, so the
-    // launcher can spawn it on every OS with no shell, wrapper or chmod tricks.
+    // The fake native binary exercises spawn/stdio/exit-code forwarding.
     const target = path.join(packageDir, 'bin', BINARY);
-    fs.copyFileSync(process.execPath, target);
-    if (process.platform !== 'win32') {
+    if (process.platform === 'win32') {
+      // Windows Node is self-contained; a copy works.
+      fs.copyFileSync(process.execPath, target);
+    } else {
+      // Unix Node may `@rpath`-link `libnode.*.dylib` relative to its own
+      // location; copying it would break dyld. Use a `#!/bin/sh` shim that
+      // execs the REAL `node` (so `@executable_path/../lib` still resolves),
+      // no shell features, no wrapper rewriting, no tinydiff involvement.
+      fs.writeFileSync(target, `#!/bin/sh\nexec ${shellQuote(process.execPath)} "$@"\n`);
       fs.chmodSync(target, 0o755);
     }
   }
 
   return { app, root };
+}
+
+function shellQuote(value) {
+  // Single-quote for /bin/sh; escape embedded single quotes.
+  return `'` + value.replace(/'/g, `'\\''`) + `'`;
 }
 
 function run(app, args) {
