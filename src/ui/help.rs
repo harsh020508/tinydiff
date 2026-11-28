@@ -19,7 +19,7 @@ pub const GROUPS: [&str; 7] = [
     "Keep all: A keep all",
     "Turn: s save checkpoint · R undo turn",
     "Notes to AI: m note · S send",
-    "Git: g commit · P push · L push lock",
+    "Git: g commit · P push · b branch · L lock",
     "Layout: [ ] · w · z · q",
 ];
 
@@ -61,12 +61,61 @@ pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
     out
 }
 
-/// All help lines wrapped to `width` content columns.
+/// All help lines wrapped to `width` content columns (flat, for tests/API).
 pub fn wrapped_lines(width: usize) -> Vec<String> {
     GROUPS
         .iter()
         .flat_map(|group| wrap_text(group, width))
         .collect()
+}
+
+fn compact_group(group: &str) -> &str {
+    match group {
+        "Navigate & Click" => "Navigate & Click: ↑↓ Tab",
+        "Review: a keep change · x undo change · u undo last action" => {
+            "Review: a keep · x undo · u last"
+        }
+        "Keep all: A keep all" => "Keep all: A",
+        "Turn: s save checkpoint · R undo turn" => "Turn: s save · R undo",
+        "Notes to AI: m note · S send" => "Notes: m note · S send",
+        "Git: g commit · P push · b branch · L lock" => "Git: g P b · L lock",
+        "Layout: [ ] · w · z · q" => "Layout: [ ] w z q",
+        _ => group,
+    }
+}
+
+fn display_groups(content_width: usize) -> Vec<&'static str> {
+    let full_fits = GROUPS
+        .iter()
+        .all(|group| group.chars().count() <= content_width);
+    if full_fits || content_width >= 44 {
+        GROUPS.to_vec()
+    } else {
+        GROUPS.iter().map(|group| compact_group(group)).collect()
+    }
+}
+
+/// Render lines for the overlay: groups separated by blank lines when space allows.
+fn display_lines(content_width: usize, max_lines: usize) -> Vec<(String, bool)> {
+    let groups = display_groups(content_width);
+    let mut lines: Vec<(String, bool)> = Vec::new();
+    for (index, group) in groups.iter().enumerate() {
+        let wrapped = wrap_text(group, content_width);
+        for (offset, text) in wrapped.into_iter().enumerate() {
+            lines.push((text, offset == 0));
+        }
+        if index + 1 < groups.len() {
+            lines.push((String::new(), false));
+        }
+    }
+    // If it doesn't fit, drop separators first, then keep as many lines as fit.
+    if lines.len() > max_lines {
+        lines.retain(|(text, _)| !text.is_empty());
+    }
+    if lines.len() > max_lines {
+        lines.truncate(max_lines);
+    }
+    lines
 }
 
 /// Draw the centered overlay over the rail. The caller has already confirmed
@@ -76,18 +125,20 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
         return;
     }
     let theme = app.theme;
+    let max_box_width = usize::from(area.width).min(76);
     let natural_width = GROUPS
         .iter()
         .map(|group| group.chars().count())
         .max()
         .unwrap_or(0)
-        .saturating_add(4) // two borders + one pad on each side
-        .min(usize::from(area.width));
-    let box_width = natural_width as u16;
-    let content_width = natural_width.saturating_sub(4);
-    let lines = wrapped_lines(content_width);
+        .saturating_add(6) // borders + padding
+        .min(max_box_width);
+    let box_width = natural_width.max(20).min(usize::from(area.width)) as u16;
+    let content_width = (box_width as usize).saturating_sub(6);
+    let max_inner = usize::from(area.height).saturating_sub(2);
+    let lines = display_lines(content_width, max_inner);
     let natural_height = lines.len().saturating_add(2).min(usize::from(area.height));
-    let box_height = natural_height as u16;
+    let box_height = natural_height.max(4).min(usize::from(area.height)) as u16;
     if box_width == 0 || box_height == 0 {
         return;
     }
@@ -122,33 +173,38 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
         Block::default()
             .borders(Borders::ALL)
             .border_style(Style::default().fg(border).bg(bg))
+            .title(Span::styled(
+                " ? Help ",
+                Style::default()
+                    .fg(theme.accent)
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
+            ))
             .style(Style::default().bg(bg)),
         rect,
     );
 
-    let mut rendered = Vec::with_capacity(lines.len());
-    for (group_index, group) in GROUPS.iter().enumerate() {
-        let wrapped = wrap_text(group, content_width);
-        let first = rendered.len();
-        for (offset, text) in wrapped.into_iter().enumerate() {
-            let style = if offset == 0 {
-                Style::default().fg(theme.text).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme.text_muted)
-            };
-            rendered.push(Line::from(Span::styled(text, style)));
-        }
-        if group_index + 1 < GROUPS.len() && rendered.len() == first {
-            rendered.push(Line::from(Span::raw("")));
-        }
-    }
-
     let inner = Rect {
-        x: rect.x + 1,
+        x: rect.x + 2,
         y: rect.y + 1,
-        width: rect.width.saturating_sub(2),
+        width: rect.width.saturating_sub(4),
         height: rect.height.saturating_sub(2),
     };
+    let rendered = lines
+        .into_iter()
+        .map(|(text, is_first)| {
+            if text.is_empty() {
+                Line::from(Span::raw(""))
+            } else {
+                let style = if is_first {
+                    Style::default().fg(theme.text).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme.text_muted)
+                };
+                Line::from(Span::styled(text, style))
+            }
+        })
+        .collect::<Vec<_>>();
     frame.render_widget(Paragraph::new(rendered), inner);
 }
 
@@ -166,7 +222,7 @@ mod tests {
                 "Keep all: A keep all",
                 "Turn: s save checkpoint · R undo turn",
                 "Notes to AI: m note · S send",
-                "Git: g commit · P push · L push lock",
+                "Git: g commit · P push · b branch · L lock",
                 "Layout: [ ] · w · z · q",
             ]
         );
@@ -182,7 +238,8 @@ mod tests {
             "S send",
             "g commit",
             "P push",
-            "L push lock",
+            "b branch",
+            "L lock",
         ] {
             assert!(joined.contains(action), "missing help action: {action}");
         }

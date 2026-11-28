@@ -6,7 +6,7 @@
 //! toasts, and the `[`/`]` resize hint.
 
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
@@ -374,6 +374,96 @@ fn spans_width(spans: &[Span<'static>]) -> usize {
     spans.iter().map(|span| span.content.chars().count()).sum()
 }
 
+fn branch_picker_spans(
+    app: &App,
+    selected: usize,
+    hints_width: usize,
+    theme: &Theme,
+) -> Vec<Span<'static>> {
+    let key_style = Style::default().fg(theme.text);
+    let label_style = Style::default().fg(theme.text_muted);
+    let selected_style = Style::default()
+        .fg(theme.accent)
+        .add_modifier(Modifier::BOLD);
+
+    let prefix = if hints_width >= 28 {
+        "Branch: "
+    } else {
+        "Br: "
+    };
+    let prefix_len = prefix.chars().count();
+    let item_budget = hints_width.saturating_sub(prefix_len);
+    let mut spans = vec![Span::styled(prefix, label_style)];
+    if app.branches.is_empty() || item_budget == 0 {
+        return spans;
+    }
+
+    let sel = selected.min(app.branches.len() - 1);
+    let format_entry = |idx: usize, branch: &str| {
+        let star = if app.current_branch.as_deref() == Some(branch) {
+            "*"
+        } else {
+            ""
+        };
+        if idx < 9 {
+            format!("{}:{star}{branch}", idx + 1)
+        } else {
+            format!("{star}{branch}")
+        }
+    };
+
+    let selected_raw = format_entry(sel, &app.branches[sel]);
+    let selected_text = clip(&selected_raw, item_budget);
+    let mut used = selected_text.chars().count();
+    let mut window = vec![(sel, selected_text)];
+
+    let mut left = sel;
+    let mut right = sel;
+    loop {
+        let mut grew = false;
+        if right + 1 < app.branches.len() {
+            let next_idx = right + 1;
+            let text = format_entry(next_idx, &app.branches[next_idx]);
+            let cost = 2 + text.chars().count();
+            if used + cost <= item_budget {
+                used += cost;
+                window.push((next_idx, text));
+                right = next_idx;
+                grew = true;
+            }
+        }
+        if left > 0 {
+            let prev_idx = left - 1;
+            let text = format_entry(prev_idx, &app.branches[prev_idx]);
+            let cost = 2 + text.chars().count();
+            if used + cost <= item_budget {
+                used += cost;
+                window.insert(0, (prev_idx, text));
+                left = prev_idx;
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+
+    for (pos, (idx, text)) in window.into_iter().enumerate() {
+        if pos > 0 {
+            spans.push(Span::styled("  ", label_style));
+        }
+        let style = if idx == sel {
+            selected_style
+        } else if app.current_branch.as_deref() == Some(app.branches[idx].as_str()) {
+            key_style
+        } else {
+            label_style
+        };
+        spans.push(Span::styled(text, style));
+    }
+    spans
+}
+
 pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     app.help_box = None;
     app.staged_box = None;
@@ -478,6 +568,38 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
                         target.ahead,
                         target.label()
                     )
+                };
+                spans.push(Span::styled(clip(&text, hints_width), key_style));
+            }
+            PromptKind::BranchPicker { selected } => {
+                spans.extend(branch_picker_spans(app, *selected, hints_width, &theme));
+            }
+            PromptKind::ConfirmCarryBranch { target } => {
+                let full = format!("Local changes present — carry them onto {target}? [y/N]");
+                let text = if full.chars().count() <= hints_width {
+                    full
+                } else {
+                    format!("Carry changes onto {target}? [y/N]")
+                };
+                spans.push(Span::styled(clip(&text, hints_width), key_style));
+            }
+            PromptKind::ConfirmStageEnv { name, .. } => {
+                let full = format!("Unignored .env file detected ({name}). Stage anyway? [y/N]");
+                let text = if full.chars().count() <= hints_width {
+                    full
+                } else {
+                    format!("Unignored {name} — stage? [y/N]")
+                };
+                spans.push(Span::styled(clip(&text, hints_width), key_style));
+            }
+            PromptKind::ConfirmCommitEnv { name } => {
+                let full = format!(
+                    "Warning: {name} is staged and not in .gitignore. Commit anyway? [y/N]"
+                );
+                let text = if full.chars().count() <= hints_width {
+                    full
+                } else {
+                    format!("Unignored {name} staged — commit? [y/N]")
                 };
                 spans.push(Span::styled(clip(&text, hints_width), key_style));
             }

@@ -8,7 +8,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-use super::{clip, divider, inner_width, padded, PAD_X};
+use super::{clip, divider, inner_width, padded, span_width, PAD_X};
 use crate::app::{App, Counts};
 use crate::git::Scope;
 use crate::theme::Theme;
@@ -64,6 +64,21 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
             Style::default().fg(theme.removed),
         ),
     ];
+
+    if !(app.follow && app.tabs.len() > 1) {
+        if let Some(branch) = app.current_branch.as_deref() {
+            let right_width: usize = right.iter().map(span_width).sum();
+            let used: usize = title.iter().map(span_width).sum();
+            let room = inner_width(width).saturating_sub(used + right_width + 1);
+            if room > 4 {
+                title.push(Span::styled(" · ", Style::default().fg(theme.text_muted)));
+                title.push(Span::styled(
+                    clip(branch, room - 3),
+                    Style::default().fg(theme.text_muted),
+                ));
+            }
+        }
+    }
 
     lines.push(padded(&theme, title, right, width, theme.bg, false));
 

@@ -63,6 +63,13 @@ pub enum JobAction {
     },
     /// `P`: push after an explicit confirmation.
     Push,
+    /// `b`: refresh local branches and open picker.
+    ListBranches,
+    /// `b`/carry: switch local branch.
+    SwitchBranch {
+        target: String,
+        carry_changes: bool,
+    },
 }
 
 /// Result of a refresh or review action, already rescanned for the UI.
@@ -84,6 +91,13 @@ pub struct JobOutput {
     pub ahead_count: usize,
     /// Resolved push destination, or a friendly reason it is unavailable.
     pub push_target: Option<Result<PushTarget, String>>,
+    pub open_push_prompt: bool,
+    pub branches: Vec<String>,
+    pub current_branch: Option<String>,
+    pub unignored_env_paths: Vec<String>,
+    pub staged_unignored_env_paths: Vec<String>,
+    pub open_branch_picker: bool,
+    pub prompt_carry_branch: Option<String>,
 }
 
 /// Run the rail until `q`/`Ctrl+C`.
@@ -216,6 +230,13 @@ fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>) {
                     unstaged_count: 0,
                     ahead_count: 0,
                     push_target: None,
+                    open_push_prompt: false,
+                    branches: Vec::new(),
+                    current_branch: None,
+                    unignored_env_paths: Vec::new(),
+                    staged_unignored_env_paths: Vec::new(),
+                    open_branch_picker: false,
+                    prompt_carry_branch: None,
                 };
                 if events.send(Event::Job(Box::new(output))).is_err() {
                     break;
@@ -227,6 +248,9 @@ fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>) {
         let mut message = None;
         let mut error = None;
         let mut pushed_label = None;
+        let open_push_prompt = false;
+        let mut open_branch_picker = false;
+        let mut prompt_carry_branch = None;
         match &job.action {
             JobAction::Refresh => {}
             JobAction::Stage { change, hunk } => match stage_hunk(&repository, change, *hunk) {
@@ -271,6 +295,32 @@ fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>) {
                 }
                 Err(err) => error = Some(err.friendly()),
             },
+            JobAction::ListBranches => {
+                open_branch_picker = true;
+            }
+            JobAction::SwitchBranch {
+                target,
+                carry_changes,
+            } => match repository.switch_branch(target, *carry_changes) {
+                Ok(msg) => message = Some(msg),
+                Err(err) => {
+                    let dirty_count = repository.staged_file_count().unwrap_or(0)
+                        + repository
+                            .changes(Scope::Unreviewed)
+                            .map(|files| files.len())
+                            .unwrap_or(0);
+                    let target_exists = repository
+                        .list_local_branches()
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|b| b == target);
+                    if !*carry_changes && dirty_count > 0 && target_exists {
+                        prompt_carry_branch = Some(target.clone());
+                    } else {
+                        error = Some(err.friendly());
+                    }
+                }
+            },
         }
 
         let changes = repository.changes(job.scope).map_err(|err| err.to_string());
@@ -290,6 +340,12 @@ fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>) {
         if let (Some(label), Ok(_)) = (pushed_label, &push_target) {
             message = Some(format!("Pushed to {label}"));
         }
+        let branches = repository.list_local_branches().unwrap_or_default();
+        let current_branch = repository.current_branch().ok().flatten();
+        let unignored_env_paths = repository.find_unignored_env_paths().unwrap_or_default();
+        let staged_unignored_env_paths = repository
+            .find_staged_unignored_env_paths()
+            .unwrap_or_default();
         let output = JobOutput {
             root: job.root,
             scope: job.scope,
@@ -303,6 +359,13 @@ fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>) {
             unstaged_count,
             ahead_count,
             push_target: Some(push_target),
+            open_push_prompt,
+            branches,
+            current_branch,
+            unignored_env_paths,
+            staged_unignored_env_paths,
+            open_branch_picker,
+            prompt_carry_branch,
         };
         if events.send(Event::Job(Box::new(output))).is_err() {
             break;
