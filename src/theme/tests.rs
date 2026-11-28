@@ -289,9 +289,15 @@ fn opencode_kv_newest_of_state_or_share_wins() {
     let newer = home.join(".local/share/opencode/kv.json");
     write(&older, r##"{ "theme": "nord" }"##);
     write(&newer, r##"{ "theme": "dracula" }"##);
-    // Make `older` explicitly older.
+    // Make `older` explicitly older. A write handle is required on Windows;
+    // silently ignoring a failed mtime change makes this test flaky there.
     let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-    let _ = fs::File::open(&older).and_then(|f| f.set_modified(old_time));
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&older)
+        .expect("open older kv.json")
+        .set_modified(old_time)
+        .expect("backdate older kv.json");
     let resolved = resolve(Some("opencode"), &repo, &home_env(&home, &[]));
     assert_eq!(
         resolved.theme,
