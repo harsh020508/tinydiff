@@ -1,0 +1,1154 @@
+//! Accordion review state, input handling and review actions.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+
+use crate::clipboard;
+use crate::event::{Event, Job, JobAction, JobOutput};
+use crate::git::{DiffLine, FileChange, Hunk, Scope};
+use crate::patch::hunk_patch;
+use crate::session::{self, Focus, Session};
+
+/// How long a newly touched file keeps its flash highlight.
+pub const FLASH: Duration = Duration::from_millis(900);
+/// How long an action toast stays visible.
+pub const TOAST: Duration = Duration::from_secs(3);
+/// Window in which an emptied worktree plus a HEAD advance means "auto-commit".
+pub const COMMIT_FLIP_WINDOW: Duration = Duration::from_secs(2);
+/// Safety refresh interval when no filesystem event arrives.
+pub const IDLE_REFRESH: Duration = Duration::from_millis(1500);
+/// Columns moved by `←`/`→`.
+pub const PAN_STEP: usize = 4;
+/// Columns resized per `[` / `]` native pane-resize step.
+pub const RESIZE_STEP: u16 = 4;
+
+/// One logical row of the accordion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row {
+    File {
+        file: usize,
+    },
+    Note {
+        file: usize,
+    },
+    Separator,
+    Line {
+        file: usize,
+        hunk: usize,
+        line: usize,
+    },
+}
+
+impl Row {
+    pub fn is_selectable(self) -> bool {
+        matches!(self, Row::File { .. } | Row::Line { .. })
+    }
+}
+
+/// A single terminal line after wrapping; `segment` splits long diff lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayRow {
+    pub row: Row,
+    pub index: usize,
+    pub segment: usize,
+}
+
+/// Aggregate counters for the summary bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub files: usize,
+    pub added: usize,
+    pub removed: usize,
+}
+
+/// Transient footer message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Toast {
+    pub text: String,
+    pub at: Instant,
+    pub error: bool,
+}
+
+impl Toast {
+    pub fn active(&self) -> bool {
+        self.at.elapsed() < TOAST
+    }
+}
+
+/// What the one-line bottom prompt is collecting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromptKind {
+    Note,
+    ConfirmRevert { file: usize, hunk: usize },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prompt {
+    pub kind: PromptKind,
+    pub input: String,
+}
+
+/// Launch options that shape the initial rail state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Options {
+    pub scope: Scope,
+    pub width: Option<u16>,
+    pub session: Option<Session>,
+    pub follow: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            scope: Scope::Unreviewed,
+            width: None,
+            session: None,
+            follow: false,
+        }
+    }
+}
+
+/// One MRU repository tab, including the view state kept while it is hidden.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tab {
+    pub root: PathBuf,
+    pub agent: Option<String>,
+    pub scope: Scope,
+    pub expanded: HashSet<String>,
+    pub order: Vec<String>,
+    pub selected: usize,
+    pub scroll: usize,
+    pub pan: usize,
+}
+
+impl Tab {
+    fn new(root: PathBuf, scope: Scope) -> Self {
+        Tab {
+            root,
+            agent: None,
+            scope,
+            expanded: HashSet::new(),
+            order: Vec::new(),
+            selected: 0,
+            scroll: 0,
+            pan: 0,
+        }
+    }
+}
+
+/// All mutable rail state. Owned by the UI thread only.
+pub struct App {
+    pub root: PathBuf,
+    pub agent: Option<String>,
+    pub session: Option<Session>,
+    pub follow: bool,
+    pub tabs: Vec<Tab>,
+    pub tab_boxes: Vec<(u16, u16, u16, usize)>,
+    pub width_limit: Option<u16>,
+    pub scope: Scope,
+    pub files: Vec<FileChange>,
+    pub rows: Vec<Row>,
+    pub display: Vec<DisplayRow>,
+    pub selected: usize,
+    pub scroll: usize,
+    pub pan: usize,
+    pub wrap: bool,
+    pub ticker: bool,
+    pub expanded: HashSet<String>,
+    pub order: Vec<String>,
+    previous: HashMap<String, FileChange>,
+    pub toast: Option<Toast>,
+    pub flash: Option<(String, Instant)>,
+    pub committed: Option<String>,
+    pub prompt: Option<Prompt>,
+    pub undo_len: usize,
+    pub quit: bool,
+    pub dirty: bool,
+    pub pulse: bool,
+    pub hit_map: Vec<(u16, u16, usize)>,
+    pub last_refresh: Instant,
+    /// Automatically resolved agent theme; re-resolved on `Event::ThemeChanged`.
+    pub theme: crate::theme::Theme,
+    /// Provenance string of the current theme resolution.
+    pub theme_source: String,
+    /// Parent directories watched for live theme hot-reload.
+    theme_watch: Vec<PathBuf>,
+    /// Terminal kind for native pane-resize (`[`/`]`).
+    pub terminal: crate::launcher::TerminalKind,
+    head: Option<String>,
+    head_changed_at: Option<Instant>,
+    had_dirty: bool,
+    pending: bool,
+    needs_refresh: bool,
+    viewport: usize,
+    width: u16,
+    pulse_at: Instant,
+}
+
+impl App {
+    pub fn new(root: PathBuf, options: Options) -> Self {
+        let agent = std::env::var("TINYDIFF_AGENT")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        let tabs = if options.follow {
+            // The first tab carries the agent too: a single-repo rail must show
+            // `repo (opencode)` before any focus update arrives.
+            let mut tab = Tab::new(root.clone(), options.scope);
+            tab.agent = agent.clone();
+            vec![tab]
+        } else {
+            Vec::new()
+        };
+        let theme_agent = agent.clone();
+        App {
+            root,
+            agent,
+            session: options.session,
+            follow: options.follow,
+            tabs,
+            tab_boxes: Vec::new(),
+            width_limit: options.width,
+            scope: options.scope,
+            files: Vec::new(),
+            rows: Vec::new(),
+            display: Vec::new(),
+            selected: 0,
+            scroll: 0,
+            pan: 0,
+            wrap: false,
+            ticker: false,
+            expanded: HashSet::new(),
+            order: Vec::new(),
+            previous: HashMap::new(),
+            toast: None,
+            flash: None,
+            committed: None,
+            prompt: None,
+            undo_len: 0,
+            quit: false,
+            dirty: true,
+            pulse: false,
+            hit_map: Vec::new(),
+            last_refresh: Instant::now(),
+            theme: crate::theme::agent_default(
+                theme_agent.as_deref().unwrap_or("shell"),
+                crate::theme::Mode::Dark,
+            ),
+            theme_source: "builtin".to_string(),
+            theme_watch: Vec::new(),
+            terminal: crate::launcher::detect(&crate::session::EnvSnapshot::from_process()),
+            head: None,
+            head_changed_at: None,
+            had_dirty: false,
+            pending: false,
+            needs_refresh: false,
+            viewport: 0,
+            width: 80,
+            pulse_at: Instant::now(),
+        }
+    }
+
+    /// Re-resolve the theme from the paired agent + repo + process env.
+    pub fn refresh_theme(&mut self) {
+        let env = crate::session::EnvSnapshot::from_process();
+        self.apply_theme(crate::theme::resolve(
+            self.agent.as_deref(),
+            &self.root,
+            &env,
+        ));
+    }
+
+    /// Install a resolved theme (used by [`refresh_theme`] and tests).
+    pub fn apply_theme(&mut self, resolved: crate::theme::Resolved) {
+        if self.theme != resolved.theme || self.theme_watch != resolved.watch {
+            self.dirty = true;
+        }
+        self.theme = resolved.theme;
+        self.theme_source = resolved.source;
+        self.theme_watch = resolved.watch;
+    }
+
+    /// Parent directories watched for live theme hot-reload.
+    pub fn theme_watch_dirs(&self) -> Vec<PathBuf> {
+        self.theme_watch.clone()
+    }
+
+    pub fn repo_label(&self) -> String {
+        self.root
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "repo".to_string())
+    }
+
+    pub fn should_quit(&self) -> bool {
+        self.quit
+    }
+
+    pub fn take_redraw(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
+    }
+
+    pub fn counts(&self) -> Counts {
+        Counts {
+            files: self.files.len(),
+            added: self.files.iter().map(FileChange::added).sum(),
+            removed: self.files.iter().map(FileChange::removed).sum(),
+        }
+    }
+
+    pub fn selected_row(&self) -> Option<Row> {
+        self.rows.get(self.selected).copied()
+    }
+
+    pub fn file(&self, index: usize) -> Option<&FileChange> {
+        self.files.get(index)
+    }
+
+    pub fn hunk(&self, file: usize, hunk: usize) -> Option<&Hunk> {
+        self.files.get(file)?.hunks.get(hunk)
+    }
+
+    pub fn diff_line(&self, file: usize, hunk: usize, line: usize) -> Option<&DiffLine> {
+        self.hunk(file, hunk)?.lines.get(line)
+    }
+
+    /// Hunk addressed by the current selection; a file row addresses its first hunk.
+    pub fn hunk_at_selection(&self) -> Option<(usize, usize)> {
+        match self.selected_row()? {
+            Row::Line { file, hunk, .. } => Some((file, hunk)),
+            Row::File { file } => {
+                let change = self.files.get(file)?;
+                if change.hunks.is_empty() {
+                    None
+                } else {
+                    Some((file, 0))
+                }
+            }
+            Row::Note { .. } | Row::Separator => None,
+        }
+    }
+
+    pub fn is_flashing(&self, path: &str) -> bool {
+        self.flash
+            .as_ref()
+            .is_some_and(|(flashed, at)| flashed == path && at.elapsed() < FLASH)
+    }
+
+    pub fn set_viewport(&mut self, rows: usize) {
+        self.viewport = rows;
+    }
+
+    pub fn gutter_width(&self, file: usize, hunk: usize) -> usize {
+        let (start, len) = match self.hunk(file, hunk) {
+            Some(hunk) => (
+                hunk.new_start.max(hunk.old_start),
+                hunk.new_len.max(hunk.old_len),
+            ),
+            None => (1, 1),
+        };
+        let digits = start.saturating_add(len).to_string().len();
+        digits.clamp(2, 5)
+    }
+
+    /// Columns before the code on every row of a diff line: the line number,
+    /// a space, the `+`/`-`/` ` sign and its trailing space. Continuation rows
+    /// pad to the same width, so one capacity works for every wrapped segment.
+    pub fn prefix_width(&self, file: usize, hunk: usize) -> usize {
+        self.gutter_width(file, hunk) + 3
+    }
+
+    /// Move the selection across selectable rows, skipping separators.
+    pub fn move_selection(&mut self, delta: isize) {
+        if self.rows.is_empty() || delta == 0 {
+            return;
+        }
+        let mut index = self.selected as isize + delta;
+        while index >= 0 && (index as usize) < self.rows.len() {
+            if self.rows[index as usize].is_selectable() {
+                self.selected = index as usize;
+                self.dirty = true;
+                return;
+            }
+            index += delta;
+        }
+    }
+
+    /// Click a tab or a screen row from the last frame's hit boxes.
+    pub fn click(&mut self, x: u16, y: u16) -> Vec<Job> {
+        if let Some(index) = self
+            .tab_boxes
+            .iter()
+            .find(|(left, right, row, _)| y == *row && x >= *left && x < *right)
+            .map(|(_, _, _, index)| *index)
+        {
+            return self.select_tab(index);
+        }
+        let Some(index) = self
+            .hit_map
+            .iter()
+            .find(|(top, bottom, _)| y >= *top && y <= *bottom)
+            .map(|(_, _, index)| *index)
+        else {
+            return Vec::new();
+        };
+        self.selected = index;
+        if let Some(Row::File { file }) = self.rows.get(index).copied() {
+            self.toggle_fold(file);
+        }
+        self.dirty = true;
+        Vec::new()
+    }
+
+    /// Mouse wheel scrolls the viewport without moving the selection.
+    pub fn wheel(&mut self, delta: isize) {
+        let viewport = self.viewport.max(1);
+        let max = self.display.len().saturating_sub(viewport) as isize;
+        self.scroll = (self.scroll as isize + delta).clamp(0, max) as usize;
+        self.dirty = true;
+    }
+
+    pub fn toggle_fold(&mut self, file: usize) {
+        let Some(change) = self.files.get(file) else {
+            return;
+        };
+        let path = change.path.clone();
+        if !self.expanded.remove(&path) {
+            self.expanded.insert(path);
+        }
+        self.rebuild_rows();
+        if let Some(row) = self
+            .rows
+            .iter()
+            .position(|row| matches!(*row, Row::File { file: index } if index == file))
+        {
+            self.selected = row;
+        }
+        self.dirty = true;
+    }
+
+    /// Recompute the display rows for the current width, wrap and pan.
+    pub fn layout(&mut self, width: u16) {
+        self.width = width.max(1);
+        let inner = crate::ui::inner_width(self.width);
+        let mut display = Vec::with_capacity(self.rows.len());
+        for (index, row) in self.rows.iter().enumerate() {
+            let segments = self.segment_count(*row, inner);
+            for segment in 0..segments {
+                display.push(DisplayRow {
+                    row: *row,
+                    index,
+                    segment,
+                });
+            }
+        }
+        self.display = display;
+        self.clamp_scroll();
+        self.ensure_visible();
+    }
+
+    pub fn ensure_visible(&mut self) {
+        if self.viewport == 0 || self.display.is_empty() {
+            return;
+        }
+        let Some(selected) = self.selected_row() else {
+            return;
+        };
+        let Some(position) = self
+            .display
+            .iter()
+            .position(|display| display.row == selected && display.segment == 0)
+        else {
+            return;
+        };
+        if position < self.scroll {
+            self.scroll = position;
+        } else if position >= self.scroll + self.viewport {
+            self.scroll = position + 1 - self.viewport;
+        }
+        self.clamp_scroll();
+    }
+
+    fn clamp_scroll(&mut self) {
+        let max = self.display.len().saturating_sub(self.viewport.max(1));
+        if self.scroll > max {
+            self.scroll = max;
+        }
+    }
+
+    fn segment_count(&self, row: Row, inner: usize) -> usize {
+        let Row::Line { file, hunk, line } = row else {
+            return 1;
+        };
+        if !self.wrap {
+            return 1;
+        }
+        let cap = self.line_capacity(file, hunk, inner);
+        let Some(content) = self.diff_line(file, hunk, line) else {
+            return 1;
+        };
+        let length = content.content.chars().count();
+        if length <= cap {
+            1
+        } else {
+            1 + (length - cap).div_ceil(cap)
+        }
+    }
+
+    /// Characters of content that fit on one display row.
+    pub fn line_capacity(&self, file: usize, hunk: usize, inner: usize) -> usize {
+        inner
+            .saturating_sub(self.prefix_width(file, hunk) + 1)
+            .max(1)
+    }
+
+    fn rebuild_rows(&mut self) {
+        let mut rows = Vec::new();
+        for (index, file) in self.files.iter().enumerate() {
+            rows.push(Row::File { file: index });
+            if !self.expanded.contains(&file.path) {
+                continue;
+            }
+            if file.hunks.is_empty() {
+                rows.push(Row::Note { file: index });
+                continue;
+            }
+            for (hunk_index, hunk) in file.hunks.iter().enumerate() {
+                if hunk_index > 0 {
+                    rows.push(Row::Separator);
+                }
+                for line_index in 0..hunk.lines.len() {
+                    rows.push(Row::Line {
+                        file: index,
+                        hunk: hunk_index,
+                        line: line_index,
+                    });
+                }
+            }
+        }
+        self.rows = rows;
+        self.clamp_selection();
+        self.dirty = true;
+    }
+
+    fn clamp_selection(&mut self) {
+        if self.rows.is_empty() {
+            self.selected = 0;
+            self.scroll = 0;
+            return;
+        }
+        if self.selected >= self.rows.len() {
+            self.selected = self.rows.len() - 1;
+        }
+        if self.rows[self.selected].is_selectable() {
+            return;
+        }
+        let next = self
+            .rows
+            .iter()
+            .enumerate()
+            .skip(self.selected)
+            .find(|(_, row)| row.is_selectable())
+            .map(|(index, _)| index);
+        let previous = self
+            .rows
+            .iter()
+            .enumerate()
+            .take(self.selected)
+            .rev()
+            .find(|(_, row)| row.is_selectable())
+            .map(|(index, _)| index);
+        if let Some(index) = next.or(previous) {
+            self.selected = index;
+        }
+    }
+
+    fn selected_file_path(&self) -> Option<String> {
+        match self.selected_row()? {
+            Row::File { file } | Row::Line { file, .. } | Row::Note { file } => {
+                self.files.get(file).map(|change| change.path.clone())
+            }
+            Row::Separator => None,
+        }
+    }
+
+    fn merge_scan(&mut self, mut files: Vec<FileChange>) {
+        let first_scan = self.previous.is_empty() && self.order.is_empty();
+        let keep = self.selected_file_path();
+        let changed: Vec<String> = files
+            .iter()
+            .filter(|file| self.previous.get(&file.path) != Some(*file))
+            .map(|file| file.path.clone())
+            .collect();
+
+        if first_scan {
+            if let Some(first) = files.first() {
+                self.expanded.insert(first.path.clone());
+            }
+        } else if !changed.is_empty() {
+            for path in changed.iter().rev() {
+                self.order.retain(|existing| existing != path);
+                self.order.insert(0, path.clone());
+            }
+            self.expanded = changed.iter().cloned().collect();
+            self.flash = Some((changed[0].clone(), Instant::now()));
+        }
+
+        for file in &files {
+            if !self.order.contains(&file.path) {
+                self.order.push(file.path.clone());
+            }
+        }
+        self.order
+            .retain(|path| files.iter().any(|file| &file.path == path));
+        files.sort_by_key(|file| {
+            self.order
+                .iter()
+                .position(|path| path == &file.path)
+                .unwrap_or(usize::MAX)
+        });
+
+        self.files = files;
+        self.previous = self
+            .files
+            .iter()
+            .map(|file| (file.path.clone(), file.clone()))
+            .collect();
+        self.rebuild_rows();
+
+        if let Some(path) = keep {
+            if let Some(file) = self.files.iter().position(|change| change.path == path) {
+                if let Some(row) = self
+                    .rows
+                    .iter()
+                    .position(|row| matches!(*row, Row::File { file: index } if index == file))
+                {
+                    self.selected = row;
+                }
+            }
+        }
+        self.clamp_selection();
+    }
+
+    fn schedule_refresh(&mut self, jobs: &mut Vec<Job>) {
+        if self.pending {
+            self.needs_refresh = true;
+            return;
+        }
+        self.pending = true;
+        jobs.push(Job {
+            root: self.root.clone(),
+            scope: self.scope,
+            action: JobAction::Refresh,
+        });
+    }
+
+    fn toast(&mut self, text: impl Into<String>, error: bool) {
+        self.toast = Some(Toast {
+            text: text.into(),
+            at: Instant::now(),
+            error,
+        });
+        self.dirty = true;
+    }
+
+    // --- input and job handling ---
+
+    pub fn request_initial_refresh(&mut self) -> Vec<Job> {
+        let mut jobs = Vec::new();
+        self.schedule_refresh(&mut jobs);
+        jobs
+    }
+
+    pub fn handle(&mut self, event: Event) -> Vec<Job> {
+        self.dirty = true;
+        let mut jobs = Vec::new();
+        match event {
+            Event::Key(key) => self.on_key(key, &mut jobs),
+            Event::Mouse(mouse) => jobs = self.on_mouse(mouse),
+            Event::Resize(_, _) => {}
+            Event::Fs => self.schedule_refresh(&mut jobs),
+            Event::FocusChanged => jobs.extend(self.poll_focus()),
+            Event::ThemeChanged => self.refresh_theme(),
+            Event::Notice(message) => self.toast(message, true),
+            Event::Job(output) => return self.apply_output(*output),
+        }
+        jobs
+    }
+
+    fn on_mouse(&mut self, mouse: MouseEvent) -> Vec<Job> {
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                self.wheel(-3);
+                Vec::new()
+            }
+            MouseEventKind::ScrollDown => {
+                self.wheel(3);
+                Vec::new()
+            }
+            MouseEventKind::Down(MouseButton::Left) => self.click(mouse.column, mouse.row),
+            _ => Vec::new(),
+        }
+    }
+
+    fn on_key(&mut self, key: KeyEvent, jobs: &mut Vec<Job>) {
+        if key.kind == KeyEventKind::Release {
+            return;
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            self.quit = true;
+            return;
+        }
+        if self.prompt.is_some() {
+            self.on_prompt_key(key, jobs);
+            return;
+        }
+        match key.code {
+            KeyCode::Char(ch) if self.follow && ('1'..='4').contains(&ch) => {
+                jobs.extend(self.select_tab(ch as usize - '1' as usize));
+            }
+            KeyCode::Char('q') => {
+                if let Some(session) = &self.session {
+                    let _ = session::record_dismissal(session, &self.root.to_string_lossy());
+                }
+                self.quit = true;
+            }
+            KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
+            KeyCode::Enter => self.activate(),
+            KeyCode::Tab => self.cycle_scope(jobs),
+            KeyCode::Char('a') => self.start_stage(jobs),
+            KeyCode::Char('x') => self.start_revert(),
+            KeyCode::Char('u') => self.start_undo(jobs),
+            KeyCode::Char('c') => self.copy_selection(None),
+            KeyCode::Char('C') => {
+                self.prompt = Some(Prompt {
+                    kind: PromptKind::Note,
+                    input: String::new(),
+                });
+            }
+            KeyCode::Char('w') => {
+                self.wrap = !self.wrap;
+                self.pan = 0;
+            }
+            KeyCode::Char('z') => {
+                self.ticker = !self.ticker;
+                self.scroll = 0;
+            }
+            KeyCode::Left => {
+                if !self.wrap {
+                    self.pan = self.pan.saturating_sub(PAN_STEP);
+                }
+            }
+            KeyCode::Right => {
+                if !self.wrap {
+                    self.pan += PAN_STEP;
+                }
+            }
+            KeyCode::Char('[') => self.resize_pane(false),
+            KeyCode::Char(']') => self.resize_pane(true),
+            KeyCode::Esc => {
+                self.toast = None;
+                self.pan = 0;
+            }
+            _ => {}
+        }
+    }
+
+    /// `[` narrower / `]` wider: invoke a native pane-resize command.
+    fn resize_pane(&mut self, wider: bool) {
+        match crate::launcher::resize_pane(self.terminal, wider, RESIZE_STEP) {
+            crate::launcher::PaneResize::Spawn(plan) => {
+                let _ = crate::launcher::spawn_resize(&plan);
+            }
+            crate::launcher::PaneResize::WindowsTerminal => {
+                // Windows Terminal has no pane-resize CLI; nudge the user.
+                self.toast("Resize pane: Alt+Shift+← / →", false);
+            }
+            crate::launcher::PaneResize::Unsupported => {}
+        }
+    }
+
+    fn activate(&mut self) {
+        if let Some(Row::File { file }) = self.selected_row() {
+            self.toggle_fold(file);
+        }
+    }
+
+    fn cycle_scope(&mut self, jobs: &mut Vec<Job>) {
+        self.scope = self.scope.next_scope();
+        self.committed = None;
+        self.pan = 0;
+        self.schedule_refresh(jobs);
+    }
+
+    fn start_stage(&mut self, jobs: &mut Vec<Job>) {
+        let Some((file, hunk)) = self.hunk_at_selection() else {
+            self.toast("no hunk selected", true);
+            return;
+        };
+        if self.scope == Scope::LastCommit {
+            self.toast("accept applies to unreviewed changes only", true);
+            return;
+        }
+        let Some(change) = self.files.get(file) else {
+            return;
+        };
+        jobs.push(Job {
+            root: self.root.clone(),
+            scope: self.scope,
+            action: JobAction::Stage {
+                change: Box::new(change.clone()),
+                hunk,
+            },
+        });
+    }
+
+    fn start_revert(&mut self) {
+        let Some((file, hunk)) = self.hunk_at_selection() else {
+            self.toast("no hunk selected", true);
+            return;
+        };
+        self.prompt = Some(Prompt {
+            kind: PromptKind::ConfirmRevert { file, hunk },
+            input: String::new(),
+        });
+        self.dirty = true;
+    }
+
+    fn start_undo(&mut self, jobs: &mut Vec<Job>) {
+        if self.undo_len == 0 {
+            self.toast("nothing to undo", true);
+            return;
+        }
+        jobs.push(Job {
+            root: self.root.clone(),
+            scope: self.scope,
+            action: JobAction::Undo,
+        });
+    }
+
+    fn perform_revert(&mut self, file: usize, hunk: usize, jobs: &mut Vec<Job>) {
+        let Some(change) = self.files.get(file) else {
+            return;
+        };
+        jobs.push(Job {
+            root: self.root.clone(),
+            scope: self.scope,
+            action: JobAction::Revert {
+                change: Box::new(change.clone()),
+                hunk,
+            },
+        });
+    }
+
+    fn on_prompt_key(&mut self, key: KeyEvent, jobs: &mut Vec<Job>) {
+        let Some(mut prompt) = self.prompt.take() else {
+            return;
+        };
+        let mut keep = true;
+        match prompt.kind {
+            PromptKind::Note => match key.code {
+                KeyCode::Esc => keep = false,
+                KeyCode::Enter => {
+                    keep = false;
+                    let note = prompt.input.trim().to_string();
+                    let note = if note.is_empty() { None } else { Some(note) };
+                    self.copy_selection(note);
+                }
+                KeyCode::Backspace => {
+                    prompt.input.pop();
+                }
+                KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    prompt.input.push(ch);
+                }
+                _ => {}
+            },
+            PromptKind::ConfirmRevert { file, hunk } => match key.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    keep = false;
+                    self.perform_revert(file, hunk, jobs);
+                }
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
+                _ => {}
+            },
+        }
+        if keep {
+            self.prompt = Some(prompt);
+        }
+        self.dirty = true;
+    }
+
+    fn copy_selection(&mut self, note: Option<String>) {
+        let Some((file, hunk)) = self.hunk_at_selection() else {
+            self.toast("no hunk selected", true);
+            return;
+        };
+        let Some(change) = self.files.get(file) else {
+            return;
+        };
+        let Some(hunk_data) = change.hunks.get(hunk) else {
+            return;
+        };
+        let Ok(patch) = hunk_patch(change, hunk) else {
+            self.toast("cannot build the hunk patch", true);
+            return;
+        };
+        let start = hunk_data
+            .lines
+            .iter()
+            .filter_map(|line| line.new_lineno)
+            .min()
+            .unwrap_or(hunk_data.new_start);
+        let end = hunk_data
+            .lines
+            .iter()
+            .filter_map(|line| line.new_lineno)
+            .max()
+            .unwrap_or(start);
+        let range = if start == end {
+            start.to_string()
+        } else {
+            format!("{start}-{end}")
+        };
+        let path = change.path.clone();
+        let mut snippet = String::new();
+        if let Some(note) = note {
+            snippet.push_str(note.trim());
+            snippet.push('\n');
+        }
+        snippet.push('@');
+        snippet.push_str(&path);
+        snippet.push(':');
+        snippet.push_str(&range);
+        snippet.push('\n');
+        snippet.push_str(&patch);
+
+        match clipboard::copy(&snippet) {
+            Ok(backend) => self.toast(format!("copied {path} ({})", backend.label()), false),
+            Err(err) => self.toast(format!("clipboard failed: {err}"), true),
+        }
+    }
+
+    /// Fold a worker response into the rail, including the Aider auto-flip.
+    pub fn apply_output(&mut self, output: JobOutput) -> Vec<Job> {
+        if output.root != self.root {
+            return Vec::new();
+        }
+        self.dirty = true;
+        self.pending = false;
+        self.last_refresh = Instant::now();
+        self.undo_len = output.undo_len;
+        if let Some(error) = output.error {
+            self.toast(error, true);
+        } else if let Some(message) = output.message {
+            self.toast(message, false);
+        }
+
+        let advanced = self.head.is_some() && output.head != self.head;
+        if advanced {
+            self.head_changed_at = Some(Instant::now());
+        }
+        self.head = output.head;
+
+        match output.changes {
+            Ok(files) => {
+                let fresh = output.scope == self.scope;
+                if fresh
+                    && self.scope == Scope::Unreviewed
+                    && files.is_empty()
+                    && self.had_dirty
+                    && self.head_changed_recently()
+                    && self.head.is_some()
+                {
+                    // Aider-style auto-commit: the worktree emptied right after HEAD moved.
+                    self.scope = Scope::LastCommit;
+                    self.committed = self.head.as_deref().map(short_sha);
+                    self.had_dirty = false;
+                    self.merge_scan(Vec::new());
+                    self.needs_refresh = true;
+                } else if fresh && self.scope == Scope::LastCommit && output.unreviewed_dirty {
+                    // New unstaged edits: flip straight back to review mode.
+                    self.scope = Scope::Unreviewed;
+                    self.committed = None;
+                    self.had_dirty = true;
+                    self.needs_refresh = true;
+                } else if fresh {
+                    if self.scope == Scope::Unreviewed {
+                        self.had_dirty |= !files.is_empty();
+                    }
+                    self.merge_scan(files);
+                }
+            }
+            Err(message) => self.toast(message, true),
+        }
+
+        let mut jobs = Vec::new();
+        if self.needs_refresh && !self.pending {
+            self.needs_refresh = false;
+            self.schedule_refresh(&mut jobs);
+        }
+        jobs
+    }
+
+    /// Clock-driven updates: pulse, flash/toast expiry and the idle safety scan.
+    pub fn tick(&mut self) -> Vec<Job> {
+        if self.pulse_at.elapsed() >= Duration::from_millis(600) {
+            self.pulse = !self.pulse;
+            self.pulse_at = Instant::now();
+            self.dirty = true;
+        }
+        if self
+            .flash
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() >= FLASH)
+        {
+            self.flash = None;
+            self.dirty = true;
+        }
+        if self.toast.as_ref().is_some_and(|toast| !toast.active()) {
+            self.toast = None;
+            self.dirty = true;
+        }
+
+        let mut jobs = Vec::new();
+        if self.last_refresh.elapsed() >= IDLE_REFRESH && !self.pending {
+            self.schedule_refresh(&mut jobs);
+        }
+        jobs
+    }
+
+    // --- multi-session focus ---
+
+    /// Read `focus.json` and hot-swap to the repository the agent moved to.
+    pub fn poll_focus(&mut self) -> Vec<Job> {
+        let Some(session) = self.session.clone() else {
+            return Vec::new();
+        };
+        let Some(focus) = session::read_focus(&session) else {
+            return Vec::new();
+        };
+        self.apply_focus(focus)
+    }
+
+    /// Apply one focus update, preserving the hidden tab's view state.
+    pub fn apply_focus(&mut self, focus: Focus) -> Vec<Job> {
+        if !self.follow {
+            return Vec::new();
+        }
+        if let Some(session) = &self.session {
+            if session.window_key != focus.window_key {
+                return Vec::new();
+            }
+        }
+        let root = PathBuf::from(&focus.repo_root);
+        if root == self.root {
+            if self.agent.as_deref() != Some(focus.agent.as_str()) {
+                self.agent = Some(focus.agent.clone());
+                self.dirty = true;
+            }
+            // Keep the visible tab in sync even when the repo did not change,
+            // so the header badge reflects the agent that just signalled.
+            if let Some(tab) = self.tabs.first_mut() {
+                if tab.agent.as_deref() != Some(focus.agent.as_str()) {
+                    tab.agent = Some(focus.agent);
+                    self.dirty = true;
+                }
+            }
+            // Agent switched on the same repo: re-resolve + retarget theme.
+            self.refresh_theme();
+            return Vec::new();
+        }
+
+        self.save_tab();
+        match self.tabs.iter().position(|tab| tab.root == root) {
+            Some(index) => {
+                let mut tab = self.tabs.remove(index);
+                tab.agent = Some(focus.agent);
+                self.tabs.insert(0, tab);
+            }
+            None => {
+                let mut tab = Tab::new(root, Scope::Unreviewed);
+                tab.agent = Some(focus.agent);
+                self.tabs.insert(0, tab);
+            }
+        }
+        self.tabs.truncate(4);
+        let tab = self.tabs[0].clone();
+        self.restore_tab(tab);
+        // Agent or repo switched: re-resolve + retarget theme immediately.
+        self.refresh_theme();
+        let mut jobs = Vec::new();
+        self.schedule_refresh(&mut jobs);
+        jobs
+    }
+
+    /// Switch to the MRU tab at `index` (`1`-`4` or a header click).
+    pub fn select_tab(&mut self, index: usize) -> Vec<Job> {
+        if !self.follow || index == 0 || index >= self.tabs.len() {
+            return Vec::new();
+        }
+        self.save_tab();
+        let tab = self.tabs.remove(index);
+        self.tabs.insert(0, tab);
+        let tab = self.tabs[0].clone();
+        self.restore_tab(tab);
+        let mut jobs = Vec::new();
+        self.schedule_refresh(&mut jobs);
+        jobs
+    }
+
+    fn save_tab(&mut self) {
+        if !self.follow {
+            return;
+        }
+        let Some(tab) = self.tabs.first_mut() else {
+            return;
+        };
+        tab.root = self.root.clone();
+        tab.agent = self.agent.clone();
+        tab.scope = self.scope;
+        tab.expanded = self.expanded.clone();
+        tab.order = self.order.clone();
+        tab.selected = self.selected;
+        tab.scroll = self.scroll;
+        tab.pan = self.pan;
+    }
+
+    fn restore_tab(&mut self, tab: Tab) {
+        self.root = tab.root;
+        self.agent = tab.agent;
+        self.scope = tab.scope;
+        self.expanded = tab.expanded;
+        self.order = tab.order;
+        self.selected = tab.selected;
+        self.scroll = tab.scroll;
+        self.pan = tab.pan;
+        self.files.clear();
+        self.rows.clear();
+        self.display.clear();
+        self.previous.clear();
+        self.head = None;
+        self.head_changed_at = None;
+        self.committed = None;
+        self.flash = None;
+        self.pending = false;
+        self.needs_refresh = false;
+        self.dirty = true;
+    }
+
+    fn head_changed_recently(&self) -> bool {
+        self.head_changed_at
+            .is_some_and(|at| at.elapsed() <= COMMIT_FLIP_WINDOW)
+    }
+}
+
+fn short_sha(sha: &str) -> String {
+    sha.chars().take(7).collect()
+}

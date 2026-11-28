@@ -1,0 +1,44 @@
+{
+  "name": "tinydiff",
+  "version": "0.1.0",
+  "description": "The compact live diff rail from ChatGPT/T3 Code, native in any terminal",
+  "bin": {
+    "tinydiff": "bin/tinydiff.js"
+  },
+  "files": [
+    "bin/tinydiff.js"
+  ],
+  "type": "commonjs",
+  "scripts": {
+    "test": "node --test test/launcher.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "@tinydiff/darwin-arm64": "0.1.0",
+    "@tinydiff/darwin-x64": "0.1.0",
+    "@tinydiff/linux-x64": "0.1.0",
+    "@tinydiff/linux-arm64": "0.1.0",
+    "@tinydiff/win32-x64": "0.1.0"
+  },
+  "keywords": [
+    "diff",
+    "git",
+    "tui",
+    "terminal",
+    "ai",
+    "coding-agent",
+    "claude",
+    "codex"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/harsh020508/tinydiff.git"
+  },
+  "homepage": "https://github.com/harsh020508/tinydiff#readme",
+  "bugs": {
+    "url": "https://github.com/harsh020508/tinydiff/issues"
+  }
+}

@@ -1,0 +1,68 @@
+//! Gemini CLI: wrapped hooks in `~/.gemini/settings.json`.
+//!
+//! Gemini matchers are `"*"` and its timeout is milliseconds, not seconds.
+
+use std::path::PathBuf;
+
+use super::{
+    install_wrapped_hooks, uninstall_wrapped_hooks, verify_wrapped, AdapterContext, AgentAdapter,
+    AgentError, HookSpec, InstallReport, StdoutProtocol, VerifyStatus,
+};
+
+const EVENTS: [&str; 2] = ["SessionStart", "SessionEnd"];
+
+pub struct Gemini;
+
+fn config(ctx: &AdapterContext) -> PathBuf {
+    ctx.path(".gemini/settings.json")
+}
+
+fn specs() -> Vec<HookSpec> {
+    vec![
+        HookSpec::new("SessionStart", "start")
+            .matcher("*")
+            .name("tinydiff")
+            .timeout(2000),
+        HookSpec::new("SessionEnd", "end")
+            .matcher("*")
+            .name("tinydiff")
+            .timeout(2000),
+    ]
+}
+
+impl AgentAdapter for Gemini {
+    fn id(&self) -> &'static str {
+        "gemini"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Gemini CLI"
+    }
+
+    fn detect(&self, ctx: &AdapterContext) -> bool {
+        ctx.path(".gemini").is_dir()
+    }
+
+    fn stdout_protocol(&self) -> StdoutProtocol {
+        StdoutProtocol::EmptyJson
+    }
+
+    fn install(&self, ctx: &AdapterContext) -> Result<InstallReport, AgentError> {
+        let path = config(ctx);
+        let changed = install_wrapped_hooks(&path, self.id(), &ctx.binary, &specs())?;
+        Ok(InstallReport {
+            id: self.id(),
+            files: vec![path],
+            changed,
+            note: None,
+        })
+    }
+
+    fn uninstall(&self, ctx: &AdapterContext) -> Result<bool, AgentError> {
+        uninstall_wrapped_hooks(&config(ctx), self.id(), &EVENTS)
+    }
+
+    fn verify(&self, ctx: &AdapterContext) -> VerifyStatus {
+        verify_wrapped(&config(ctx), self.id(), &EVENTS)
+    }
+}

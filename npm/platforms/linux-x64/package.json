@@ -1,0 +1,14 @@
+{
+  "name": "@tinydiff/linux-x64",
+  "version": "0.1.0",
+  "description": "tinydiff prebuilt binary for Linux x64 (glibc)",
+  "os": ["linux"],
+  "cpu": ["x64"],
+  "files": ["bin/tinydiff"],
+  "preferUnplugged": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/harsh020508/tinydiff.git"
+  }
+}

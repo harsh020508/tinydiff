@@ -1,0 +1,239 @@
+//! Two-row header: `● repo · agent` + `+N -M`, then scope switcher.
+//!
+//! Quiet by design — no version tag, no loud `[LIVE]`, no inverted boxes.
+
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+use ratatui::Frame;
+
+use super::{clip, divider, inner_width, padded, span_width, PAD_X};
+use crate::app::{App, Counts};
+use crate::git::Scope;
+use crate::theme::Theme;
+
+const SCOPE_LABELS: [(Scope, &str); 3] = [
+    (Scope::Unreviewed, "Unreviewed"),
+    (Scope::All, "All"),
+    (Scope::LastCommit, "Commit"),
+];
+
+pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    let theme = app.theme;
+    let width = area.width;
+    let mut lines = Vec::with_capacity(2);
+
+    // --- row 1: `● repo · agent` + right-aligned `+N -M`. ---
+    let mut title = vec![Span::styled("●", Style::default().fg(theme.accent))];
+    title.push(Span::raw(" ".repeat(PAD_X as usize)));
+    if app.follow && app.tabs.len() > 1 {
+        // Clickable MRU repo tabs when more than one repo is active.
+        title.extend(tab_spans(app, &theme, width));
+        app.tab_boxes = tab_boxes(app, width, area);
+    } else {
+        let repo = app.repo_label();
+        title.push(Span::styled(
+            clip(&repo, inner_width(width).saturating_sub(8)),
+            Style::default().fg(theme.text),
+        ));
+        if let Some(agent) = agent_badge(app.agent.as_deref()) {
+            title.push(Span::styled(" · ", Style::default().fg(theme.text_muted)));
+            title.push(Span::styled(
+                agent.to_string(),
+                Style::default().fg(theme.text_muted),
+            ));
+        }
+        app.tab_boxes.clear();
+    }
+
+    let counts = app.counts();
+    // Right-aligned `+N -M`.
+    let right = vec![
+        Span::styled(
+            format!("+{}", counts.added),
+            Style::default().fg(theme.added),
+        ),
+        Span::raw(" "),
+        Span::styled(
+            format!("-{}", counts.removed),
+            Style::default().fg(theme.removed),
+        ),
+    ];
+
+    lines.push(padded(&theme, title, right, width, theme.bg, false));
+
+    // --- row 2: understated scope switcher `Unreviewed · All · Commit`. ---
+    lines.push(scope_line(app, &theme, width));
+
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn scope_line(app: &App, theme: &Theme, width: u16) -> Line<'static> {
+    let inner = inner_width(width);
+    let mut spans = Vec::new();
+    for (index, (scope, label)) in SCOPE_LABELS.iter().enumerate() {
+        let active = app.scope == *scope;
+        if index > 0 {
+            spans.push(Span::styled(" · ", Style::default().fg(theme.text_muted)));
+        }
+        spans.push(Span::styled(
+            format!(" {label} "),
+            if active {
+                Style::default().fg(theme.text).bg(theme.bg_panel)
+            } else {
+                Style::default().fg(theme.text_muted)
+            },
+        ));
+    }
+    // Auto-committed pill: quiet sha on the active `Commit` scope.
+    if app.scope == Scope::LastCommit {
+        if let Some(sha) = &app.committed {
+            spans.push(Span::styled(" · ", Style::default().fg(theme.text_muted)));
+            spans.push(Span::styled(
+                sha.clone(),
+                Style::default().fg(theme.text_muted),
+            ));
+        }
+    }
+    // Fit: drop trailing spans rather than clip mid-word.
+    let mut spans = fit_spans(spans, inner);
+    spans.insert(0, divider(theme, false));
+    spans.insert(1, Span::raw(" ".repeat(PAD_X as usize)));
+    Line::from(spans)
+}
+
+fn fit_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Span<'static>> {
+    let mut used = 0usize;
+    let mut out = Vec::new();
+    for span in spans {
+        let len = span_width(&span);
+        if used + len > width {
+            break;
+        }
+        used += len;
+        out.push(span);
+    }
+    out
+}
+
+/// `● ` prefix occupies two columns before the first tab.
+const DOT_PREFIX: u16 = 2;
+
+fn tab_entries(app: &App, width: u16) -> Vec<(String, usize)> {
+    let inner = inner_width(width).saturating_sub(DOT_PREFIX as usize);
+    let mut entries = Vec::new();
+    let mut used = 0usize;
+    for (index, tab) in app.tabs.iter().take(4).enumerate() {
+        let mut label = short_label(&tab.root);
+        if let Some(agent) = agent_badge(tab.agent.as_deref()) {
+            label.push_str(" · ");
+            label.push_str(agent);
+        }
+        let raw = if index == 0 {
+            format!("{label} ")
+        } else {
+            format!("· {label} ")
+        };
+        let clipped = clip(&raw, inner.saturating_sub(used));
+        if clipped.is_empty() {
+            break;
+        }
+        used += clipped.chars().count();
+        entries.push((clipped, index));
+    }
+    entries
+}
+
+fn tab_spans(app: &App, theme: &Theme, width: u16) -> Vec<Span<'static>> {
+    tab_entries(app, width)
+        .into_iter()
+        .map(|(text, index)| {
+            Span::styled(
+                text,
+                if index == 0 {
+                    Style::default().fg(theme.text).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme.text_muted)
+                },
+            )
+        })
+        .collect()
+}
+
+fn tab_boxes(app: &App, width: u16, area: Rect) -> Vec<(u16, u16, u16, usize)> {
+    let mut boxes = Vec::new();
+    let mut x = area.x + 1 + PAD_X + DOT_PREFIX; // border + pad + `● `
+    for (text, index) in tab_entries(app, width) {
+        let length = text.chars().count() as u16;
+        boxes.push((x, x.saturating_add(length), area.y, index));
+        x = x.saturating_add(length);
+    }
+    boxes
+}
+
+/// The badge shown next to a repo name. A shell hook writes `agent: shell` on
+/// every `cd`, which says nothing about who is editing, so it is not shown.
+fn agent_badge(agent: Option<&str>) -> Option<&str> {
+    agent.filter(|value| !value.is_empty() && *value != "shell")
+}
+
+fn short_label(root: &std::path::Path) -> String {
+    root.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "repo".to_string())
+}
+
+/// Two-line folded ticker used while an agent runs a long task (`z`).
+pub fn draw_ticker(frame: &mut Frame, app: &App, area: Rect) {
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    let theme = app.theme;
+    let counts = app.counts();
+    let mut spans = vec![
+        divider(&theme, false),
+        Span::raw(" ".repeat(PAD_X as usize)),
+        Span::styled("●", Style::default().fg(theme.accent)),
+        Span::styled(
+            format!(" {} ", app.repo_label()),
+            Style::default().fg(theme.text),
+        ),
+        Span::styled(
+            format!("· {} files ", counts.files),
+            Style::default().fg(theme.text_muted),
+        ),
+    ];
+    if counts.added > 0 {
+        spans.push(Span::styled(
+            format!("+{}", counts.added),
+            Style::default().fg(theme.added),
+        ));
+        spans.push(Span::raw(" "));
+    }
+    if counts.removed > 0 {
+        spans.push(Span::styled(
+            format!("-{}", counts.removed),
+            Style::default().fg(theme.removed),
+        ));
+        spans.push(Span::raw(" "));
+    }
+
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)),
+        Rect { height: 1, ..area },
+    );
+}
+
+/// Unused helper kept for symmetry; summary no longer rendered on header.
+pub fn summary_label(counts: &Counts) -> String {
+    if counts.files == 1 {
+        "1 file".to_string()
+    } else {
+        format!("{} files", counts.files)
+    }
+}
