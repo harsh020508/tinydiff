@@ -10,6 +10,7 @@ use ratatui::crossterm::event::{
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::SetTitle;
+use serde_json::Value;
 
 use tinydiff::agents::{self, AdapterContext, CheckStatus, SignalEvent};
 use tinydiff::app::{App, Options};
@@ -98,6 +99,15 @@ enum Command {
         #[arg(value_name = "PATH")]
         path: Option<PathBuf>,
     },
+    /// Agent hook entry point: block AI pushes while Push Lock is on
+    Guard {
+        /// Operation to guard (`push`)
+        #[arg(value_name = "KIND")]
+        kind: String,
+        /// Adapter id, e.g. claude or opencode
+        #[arg(long, value_name = "AGENT")]
+        agent: String,
+    },
     /// Hook entry point (stdout is protocol-sensitive)
     Signal {
         /// Adapter id, e.g. claude or gemini
@@ -118,6 +128,89 @@ fn parse_event(value: &str) -> Result<SignalEvent, String> {
     })
 }
 
+fn guard_cwd(value: &Value) -> Option<PathBuf> {
+    for key in [
+        "cwd",
+        "directory",
+        "workdir",
+        "working_directory",
+        "directoryPath",
+    ] {
+        if let Some(text) = value.get(key).and_then(Value::as_str) {
+            if !text.is_empty() {
+                return Some(PathBuf::from(text));
+            }
+        }
+    }
+    for parent in [
+        "location",
+        "properties",
+        "tool_input",
+        "toolInput",
+        "args",
+        "input",
+    ] {
+        if let Some(found) = value.get(parent).and_then(guard_cwd) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn guard_command(value: &Value) -> String {
+    for key in ["command", "cmd", "shellCommand", "script"] {
+        if let Some(text) = value.get(key).and_then(Value::as_str) {
+            if !text.is_empty() {
+                return text.to_string();
+            }
+        }
+    }
+    for parent in [
+        "tool_input",
+        "toolInput",
+        "args",
+        "parameters",
+        "input",
+        "properties",
+    ] {
+        let Some(child) = value.get(parent) else {
+            continue;
+        };
+        if let Some(text) = child.as_str() {
+            if !text.is_empty() {
+                return text.to_string();
+            }
+        }
+        let nested = guard_command(child);
+        if !nested.is_empty() {
+            return nested;
+        }
+    }
+    String::new()
+}
+
+fn run_guard(kind: &str, _agent: &str) -> ExitCode {
+    if kind != "push" {
+        eprintln!("tinydiff: unknown guard `{kind}` (expected `push`)");
+        return ExitCode::FAILURE;
+    }
+    let mut input = String::new();
+    let _ = io::stdin().read_to_string(&mut input);
+    let hook_input = serde_json::from_str::<Value>(&input).ok();
+    let cwd = hook_input
+        .as_ref()
+        .and_then(guard_cwd)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let command = hook_input.as_ref().map(guard_command).unwrap_or_default();
+    match tinydiff::push_lock::guard_reason(&cwd, &command) {
+        Some(reason) => {
+            eprintln!("{reason}");
+            ExitCode::from(2)
+        }
+        None => ExitCode::SUCCESS,
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
@@ -130,6 +223,7 @@ fn run_command(command: Command) -> ExitCode {
     let env = EnvSnapshot::from_process();
     let ctx = AdapterContext::from_env(&env);
     match command {
+        Command::Guard { kind, agent } => run_guard(&kind, &agent),
         Command::Signal {
             agent,
             event,

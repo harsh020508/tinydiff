@@ -12,29 +12,15 @@ use ratatui::Frame;
 
 use crate::app::App;
 
-/// Plain-English keybinding groups shown when the overlay has room.
-pub const GROUPS: [&str; 5] = [
-    "Review & Keep: a keep change · A keep all changes (mouse click/scroll)",
-    "Undo & Checkpoints: x undo change · u undo revert/rollback · s snapshot Turn · R roll back to checkpoint",
-    "Send Feedback to AI: m add note · M clear notes · S send notes to agent",
-    "Commit, Push, Branch & Lock: g save commit (Tab accepts suggestion) · P push branch · b switch branch · L toggle AI push lock",
-    "View & Help: Tab diff scope · [ ] resize rail · w wrap · z ticker · ? close help · q quit",
-];
-
-/// Ultra-compact summary lines used only on very tight heights/widths (`< 40` cols).
-pub const COMPACT_GROUPS: [&str; 6] = [
-    "Review: a/A keep",
-    "Undo: x hunk · u undo",
-    "Turn: s save snapshot · R roll back turn",
-    "Notes: m/M · S send",
-    "Git: g P b · L lock",
-    "View: Tab [] w z ? q",
-];
-
-/// Always-visible bottom flow guide and common CLI commands.
-pub const BOTTOM: [&str; 2] = [
-    "Push flow: stage (a/A) -> g (Tab suggestion -> Enter) -> P (confirm y). Unignored .env warns on A/g; s/R snapshot & roll back turn (u undoes).",
-    "CLI: tinydiff open · tinydiff doctor · tinydiff uninstall",
+/// Plain-English help groups, in display order.
+pub const GROUPS: [&str; 7] = [
+    "Navigate & Click",
+    "Review: a keep change · x undo change · u undo last action",
+    "Keep all: A keep all",
+    "Turn: s save checkpoint · R undo turn",
+    "Notes to AI: m note · S send",
+    "Git: g commit · P push · L push lock",
+    "Layout: [ ] · w · z · q",
 ];
 
 /// Wrap one group at word boundaries. Words longer than `width` are split by
@@ -75,32 +61,12 @@ pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
     out
 }
 
-/// All help lines wrapped to `width` content columns (full groups + bottom section).
+/// All help lines wrapped to `width` content columns.
 pub fn wrapped_lines(width: usize) -> Vec<String> {
     GROUPS
         .iter()
-        .chain(BOTTOM.iter())
         .flat_map(|group| wrap_text(group, width))
         .collect()
-}
-
-fn render_entries(
-    entries: &[&str],
-    content_width: usize,
-    theme: crate::theme::Theme,
-) -> Vec<Line<'static>> {
-    let mut rendered = Vec::new();
-    for entry in entries {
-        for (offset, text) in wrap_text(entry, content_width).into_iter().enumerate() {
-            let style = if offset == 0 {
-                Style::default().fg(theme.text).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme.text_muted)
-            };
-            rendered.push(Line::from(Span::styled(text, style)));
-        }
-    }
-    rendered
 }
 
 /// Draw the centered overlay over the rail. The caller has already confirmed
@@ -110,54 +76,19 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
         return;
     }
     let theme = app.theme;
-    let max_box_width = 76usize.min(usize::from(area.width));
     let natural_width = GROUPS
         .iter()
-        .chain(BOTTOM.iter())
         .map(|group| group.chars().count())
         .max()
         .unwrap_or(0)
         .saturating_add(4) // two borders + one pad on each side
-        .min(max_box_width);
+        .min(usize::from(area.width));
     let box_width = natural_width as u16;
     let content_width = natural_width.saturating_sub(4);
-    let max_inner_height = usize::from(area.height).saturating_sub(2);
-    if box_width == 0 || usize::from(area.height) < 3 || max_inner_height == 0 {
-        return;
-    }
-
-    let bottom_lines = render_entries(&BOTTOM, content_width, theme);
-    let full_top = render_entries(&GROUPS, content_width, theme);
-    let top_lines = if full_top.len() + bottom_lines.len() <= max_inner_height {
-        full_top
-    } else {
-        render_entries(&COMPACT_GROUPS, content_width, theme)
-    };
-
-    let mut rendered = Vec::new();
-    let keep_bottom = bottom_lines.len().min(max_inner_height);
-    let top_budget = max_inner_height.saturating_sub(keep_bottom);
-    let add_spacer = top_lines.len() < top_budget;
-    let shown_top = top_lines.len().min(top_budget);
-    rendered.extend(top_lines.into_iter().take(shown_top));
-    if add_spacer {
-        rendered.push(Line::from(Span::raw("")));
-    }
-    rendered.extend(
-        bottom_lines
-            .into_iter()
-            .rev()
-            .take(keep_bottom)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev(),
-    );
-
-    let box_height = rendered
-        .len()
-        .saturating_add(2)
-        .min(usize::from(area.height)) as u16;
-    if box_height == 0 {
+    let lines = wrapped_lines(content_width);
+    let natural_height = lines.len().saturating_add(2).min(usize::from(area.height));
+    let box_height = natural_height as u16;
+    if box_width == 0 || box_height == 0 {
         return;
     }
     let rect = Rect {
@@ -195,6 +126,23 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
         rect,
     );
 
+    let mut rendered = Vec::with_capacity(lines.len());
+    for (group_index, group) in GROUPS.iter().enumerate() {
+        let wrapped = wrap_text(group, content_width);
+        let first = rendered.len();
+        for (offset, text) in wrapped.into_iter().enumerate() {
+            let style = if offset == 0 {
+                Style::default().fg(theme.text).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.text_muted)
+            };
+            rendered.push(Line::from(Span::styled(text, style)));
+        }
+        if group_index + 1 < GROUPS.len() && rendered.len() == first {
+            rendered.push(Line::from(Span::raw("")));
+        }
+    }
+
     let inner = Rect {
         x: rect.x + 1,
         y: rect.y + 1,
@@ -209,35 +157,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn groups_and_bottom_cover_all_current_workflows() {
-        let combined = format!("{} {}", GROUPS.join(" "), BOTTOM.join(" "));
-        for token in [
+    fn groups_match_the_requested_copy_exactly() {
+        assert_eq!(
+            GROUPS,
+            [
+                "Navigate & Click",
+                "Review: a keep change · x undo change · u undo last action",
+                "Keep all: A keep all",
+                "Turn: s save checkpoint · R undo turn",
+                "Notes to AI: m note · S send",
+                "Git: g commit · P push · L push lock",
+                "Layout: [ ] · w · z · q",
+            ]
+        );
+        let joined = GROUPS.join(" ");
+        for action in [
             "a keep change",
-            "A keep all changes",
+            "A keep all",
             "x undo change",
-            "u undo revert/rollback",
-            "s snapshot Turn",
-            "R roll back to checkpoint",
-            "m add note",
-            "M clear notes",
-            "S send notes to agent",
-            "g save commit",
-            "Tab accepts suggestion",
-            "P push branch",
-            "b switch branch",
-            "L toggle AI push lock",
-            "Push flow:",
-            "tinydiff open",
-            "tinydiff doctor",
-            "tinydiff uninstall",
+            "u undo last action",
+            "R undo turn",
+            "s save checkpoint",
+            "m note",
+            "S send",
+            "g commit",
+            "P push",
+            "L push lock",
         ] {
-            assert!(combined.contains(token), "missing {token:?} in {combined}");
+            assert!(joined.contains(action), "missing help action: {action}");
         }
     }
 
     #[test]
     fn wrapping_never_splits_a_word_at_supported_widths() {
-        let expected = format!("{} {}", GROUPS.join(" "), BOTTOM.join(" "));
         for width in [22usize, 28, 32, 36, 80] {
             let lines = wrapped_lines(width);
             assert!(!lines.is_empty(), "width={width}");
@@ -245,7 +197,7 @@ mod tests {
                 assert!(line.chars().count() <= width, "width={width}: {line:?}");
                 assert!(!line.is_empty(), "width={width}");
             }
-            assert_eq!(lines.join(" "), expected, "width={width}");
+            assert_eq!(lines.join(" "), GROUPS.join(" "), "width={width}");
         }
     }
 }

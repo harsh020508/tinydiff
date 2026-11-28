@@ -11,7 +11,7 @@ use ratatui::crossterm::event::{
 use crate::checkpoint;
 use crate::clipboard;
 use crate::event::{Event, Job, JobAction, JobOutput};
-use crate::git::{DiffLine, FileChange, Hunk, Scope};
+use crate::git::{suggest_commit_message, DiffLine, FileChange, Hunk, PushTarget, Repo, Scope};
 use crate::patch::hunk_patch;
 use crate::session::{self, Focus, Session};
 
@@ -89,16 +89,31 @@ impl Toast {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PromptKind {
     Note,
-    ReviewComment { file: usize, hunk: usize },
-    ConfirmRevert { file: usize, hunk: usize },
-    ConfirmRollback { short_oid: String },
-    CommitMessage { staged: usize },
-    ConfirmStageAllAndCommit { count: usize },
-    ConfirmPush { target: crate::git::PushTarget },
-    BranchPicker { selected: usize },
-    ConfirmCarryBranch { target: String },
-    ConfirmStageEnv { name: String, commit_after: bool },
-    ConfirmCommitEnv { name: String },
+    ReviewComment {
+        file: usize,
+        hunk: usize,
+    },
+    ConfirmRevert {
+        file: usize,
+        hunk: usize,
+    },
+    ConfirmRollback {
+        short_oid: String,
+    },
+    /// `g`: commit message with an offline ghost suggestion.
+    CommitMessage {
+        staged: usize,
+        suggestion: String,
+    },
+    /// `A`: confirm stage-all before opening the commit prompt.
+    ConfirmStageAllAndCommit {
+        count: usize,
+        suggestion: String,
+    },
+    /// `P`: confirm the resolved remote/branch before pushing.
+    ConfirmPush {
+        target: PushTarget,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,6 +184,12 @@ pub struct App {
     pub scope_boxes: Vec<(u16, u16, u16, Scope)>,
     /// Footer `?` hit box: `(left, right, y)`.
     pub help_box: Option<(u16, u16, u16)>,
+    /// Row 2 push-lock pill hit box: `(left, right, y)`.
+    pub lock_box: Option<(u16, u16, u16)>,
+    /// Footer `N staged · g commit` hit box.
+    pub staged_box: Option<(u16, u16, u16)>,
+    /// Footer `↑N · P push` hit box.
+    pub push_box: Option<(u16, u16, u16)>,
     /// Whether the compact in-app key guide is visible.
     pub help_open: bool,
     pub width_limit: Option<u16>,
@@ -189,18 +210,12 @@ pub struct App {
     pub committed: Option<String>,
     pub prompt: Option<Prompt>,
     pub undo_len: usize,
+    /// Per-repository Push Lock state, mirrored from the marker file.
+    pub push_locked: bool,
     pub staged_count: usize,
     pub unstaged_count: usize,
     pub ahead_count: usize,
-    pub push_target: Option<Result<crate::git::PushTarget, String>>,
-    /// Footer `N staged · g commit` pill hit box: `(left, right, y)`.
-    pub staged_box: Option<(u16, u16, u16)>,
-    /// Footer `↑N · P push` pill hit box: `(left, right, y)`.
-    pub push_box: Option<(u16, u16, u16)>,
-    pub branches: Vec<String>,
-    pub current_branch: Option<String>,
-    pub unignored_env_paths: Vec<String>,
-    pub staged_unignored_env_paths: Vec<String>,
+    pub push_target: Option<Result<PushTarget, String>>,
     pub turn_rollback_stack: Vec<crate::checkpoint::Checkpoint>,
     pub review_queue: crate::review::ReviewQueue,
     pub quit: bool,
@@ -238,6 +253,7 @@ pub struct App {
 
 impl App {
     pub fn new(root: PathBuf, options: Options) -> Self {
+        let push_locked = crate::push_lock::is_push_locked(&root);
         let agent = std::env::var("TINYDIFF_AGENT")
             .ok()
             .map(|value| value.trim().to_string())
@@ -261,6 +277,9 @@ impl App {
             tab_boxes: Vec::new(),
             scope_boxes: Vec::new(),
             help_box: None,
+            lock_box: None,
+            staged_box: None,
+            push_box: None,
             help_open: false,
             width_limit: options.width,
             scope: options.scope,
@@ -280,16 +299,11 @@ impl App {
             committed: None,
             prompt: None,
             undo_len: 0,
+            push_locked,
             staged_count: 0,
             unstaged_count: 0,
             ahead_count: 0,
             push_target: None,
-            staged_box: None,
-            push_box: None,
-            branches: Vec::new(),
-            current_branch: None,
-            unignored_env_paths: Vec::new(),
-            staged_unignored_env_paths: Vec::new(),
             turn_rollback_stack: Vec::new(),
             review_queue: crate::review::ReviewQueue::new(),
             quit: false,
@@ -501,20 +515,21 @@ impl App {
                 return Vec::new();
             }
         }
+        if let Some((left, right, row)) = self.lock_box {
+            if y == row && x >= left && x < right {
+                self.toggle_push_lock();
+                return Vec::new();
+            }
+        }
         if let Some((left, right, row)) = self.staged_box {
             if y == row && x >= left && x < right {
-                let mut jobs = Vec::new();
-                self.start_commit(&mut jobs);
-                self.dirty = true;
-                return jobs;
+                self.open_commit_prompt();
+                return Vec::new();
             }
         }
         if let Some((left, right, row)) = self.push_box {
             if y == row && x >= left && x < right {
-                let mut jobs = Vec::new();
-                self.start_push(&mut jobs);
-                self.dirty = true;
-                return jobs;
+                return self.open_push_prompt();
             }
         }
         if let Some(index) = self
@@ -907,10 +922,10 @@ impl App {
             KeyCode::Enter => self.activate(),
             KeyCode::Tab => self.cycle_scope(jobs),
             KeyCode::Char('a') => self.start_stage(jobs),
-            KeyCode::Char('A') => self.start_stage_all(jobs),
-            KeyCode::Char('g') => self.start_commit(jobs),
-            KeyCode::Char('P') => self.start_push(jobs),
-            KeyCode::Char('b') => self.start_branch_picker(jobs),
+            KeyCode::Char('A') => self.start_stage_all(),
+            KeyCode::Char('g') => self.open_commit_prompt(),
+            KeyCode::Char('P') => jobs.extend(self.open_push_prompt()),
+            KeyCode::Char('L') => self.toggle_push_lock(),
             KeyCode::Char('x') => self.start_revert(),
             KeyCode::Char('s') => self.save_turn_checkpoint(jobs),
             KeyCode::Char('u') => self.on_undo_key(jobs),
@@ -987,151 +1002,6 @@ impl App {
         self.schedule_refresh(jobs);
     }
 
-    fn available_unstaged_count(&self) -> usize {
-        if self.scope == Scope::Unreviewed {
-            self.files
-                .iter()
-                .filter(|file| !(file.hunks.is_empty() && file.path.starts_with(".tinydiff-")))
-                .count()
-                .max(self.unstaged_count)
-        } else {
-            self.unstaged_count
-        }
-    }
-
-    fn start_stage_all(&mut self, jobs: &mut Vec<Job>) {
-        if self.available_unstaged_count() == 0 {
-            self.toast("Nothing left to stage", false);
-            return;
-        }
-        if let Some(name) = self.unignored_env_paths.first().cloned() {
-            self.prompt = Some(Prompt {
-                kind: PromptKind::ConfirmStageEnv {
-                    name,
-                    commit_after: false,
-                },
-                input: String::new(),
-            });
-            return;
-        }
-        jobs.push(Job {
-            root: self.root.clone(),
-            scope: self.scope,
-            action: JobAction::StageAll {
-                notify_commit_hint: true,
-            },
-        });
-    }
-
-    fn start_commit(&mut self, _jobs: &mut Vec<Job>) {
-        if self.staged_count > 0 {
-            if let Some(name) = self.staged_unignored_env_paths.first().cloned() {
-                self.prompt = Some(Prompt {
-                    kind: PromptKind::ConfirmCommitEnv { name },
-                    input: String::new(),
-                });
-                return;
-            }
-            self.prompt = Some(Prompt {
-                kind: PromptKind::CommitMessage {
-                    staged: self.staged_count,
-                },
-                input: String::new(),
-            });
-            return;
-        }
-        let unstaged = self.available_unstaged_count();
-        if unstaged > 0 {
-            if let Some(name) = self.unignored_env_paths.first().cloned() {
-                self.prompt = Some(Prompt {
-                    kind: PromptKind::ConfirmStageEnv {
-                        name,
-                        commit_after: true,
-                    },
-                    input: String::new(),
-                });
-                return;
-            }
-            self.prompt = Some(Prompt {
-                kind: PromptKind::ConfirmStageAllAndCommit { count: unstaged },
-                input: String::new(),
-            });
-        } else {
-            self.toast("Nothing to commit", false);
-        }
-    }
-
-    fn start_branch_picker(&mut self, jobs: &mut Vec<Job>) {
-        if self.branches.is_empty() {
-            jobs.push(Job {
-                root: self.root.clone(),
-                scope: self.scope,
-                action: JobAction::ListBranches,
-            });
-        } else {
-            self.open_branch_picker_from_state();
-        }
-    }
-
-    fn open_branch_picker_from_state(&mut self) {
-        if self.branches.is_empty() {
-            self.toast("No local branches yet — create a commit first", false);
-            return;
-        }
-        if self.branches.len() == 1 {
-            self.toast(
-                format!("Only branch {} exists locally", self.branches[0]),
-                false,
-            );
-            return;
-        }
-        let selected = self
-            .current_branch
-            .as_deref()
-            .and_then(|cur| self.branches.iter().position(|b| b == cur))
-            .unwrap_or(0);
-        self.prompt = Some(Prompt {
-            kind: PromptKind::BranchPicker { selected },
-            input: String::new(),
-        });
-    }
-
-    fn start_push(&mut self, jobs: &mut Vec<Job>) {
-        if let Some(Ok(target)) = &self.push_target {
-            if target.ahead_count.is_none() || target.ahead_count > Some(0) {
-                self.prompt = Some(Prompt {
-                    kind: PromptKind::ConfirmPush {
-                        target: target.clone(),
-                    },
-                    input: String::new(),
-                });
-                return;
-            }
-        }
-        jobs.push(Job {
-            root: self.root.clone(),
-            scope: self.scope,
-            action: JobAction::PushPreview,
-        });
-    }
-
-    fn open_push_prompt_from_target(&mut self) {
-        match self.push_target.clone() {
-            Some(Ok(target)) => {
-                if target.ahead_count == Some(0) {
-                    self.toast("Already up to date", false);
-                } else {
-                    self.prompt = Some(Prompt {
-                        kind: PromptKind::ConfirmPush { target },
-                        input: String::new(),
-                    });
-                }
-            }
-            Some(Err(err)) => self.toast(err, true),
-            None => self.toast("Unable to inspect remote tracking status", true),
-        }
-    }
-
     fn start_stage(&mut self, jobs: &mut Vec<Job>) {
         let Some((file, hunk)) = self.hunk_at_selection() else {
             self.toast("no hunk selected", true);
@@ -1152,6 +1022,107 @@ impl App {
                 hunk,
             },
         });
+    }
+
+    fn available_unstaged_count(&self) -> usize {
+        Repo::open(&self.root)
+            .and_then(|repo| repo.changes(Scope::Unreviewed))
+            .map(|changes| changes.len())
+            .unwrap_or(self.unstaged_count)
+    }
+
+    /// Path list used for offline commit-message suggestions.
+    fn visible_paths(&self) -> Vec<String> {
+        if !self.files.is_empty() {
+            return self.files.iter().map(|file| file.path.clone()).collect();
+        }
+        Repo::open(&self.root)
+            .and_then(|repo| repo.staged_paths())
+            .unwrap_or_default()
+    }
+
+    fn start_stage_all(&mut self) {
+        let count = self.available_unstaged_count();
+        if count == 0 {
+            self.toast("Nothing left to stage", false);
+            return;
+        }
+        let paths = self.visible_paths();
+        self.prompt = Some(Prompt {
+            kind: PromptKind::ConfirmStageAllAndCommit {
+                count,
+                suggestion: suggest_commit_message(&self.root, Some(&paths)),
+            },
+            input: String::new(),
+        });
+        self.dirty = true;
+    }
+
+    /// `g`: ask for a commit message once the index is known to be non-empty.
+    pub fn open_commit_prompt(&mut self) {
+        let staged = match Repo::open(&self.root).and_then(|repo| repo.staged_file_count()) {
+            Ok(count) => count,
+            Err(_) => self.staged_count,
+        };
+        if staged == 0 {
+            self.toast("Nothing to commit", false);
+            return;
+        }
+        self.staged_count = staged;
+        let paths = Repo::open(&self.root)
+            .and_then(|repo| repo.staged_paths())
+            .unwrap_or_default();
+        self.prompt = Some(Prompt {
+            kind: PromptKind::CommitMessage {
+                staged,
+                suggestion: suggest_commit_message(&self.root, Some(&paths)),
+            },
+            input: String::new(),
+        });
+        self.dirty = true;
+    }
+
+    /// `P`: resolve the destination, then ask for an explicit yes.
+    pub fn open_push_prompt(&mut self) -> Vec<Job> {
+        let target = match self.push_target.clone() {
+            Some(Ok(target)) => target,
+            Some(Err(error)) => {
+                self.toast(error, true);
+                return Vec::new();
+            }
+            None => match Repo::open(&self.root).and_then(|repo| repo.push_preview()) {
+                Ok(target) => target,
+                Err(error) => {
+                    self.toast(error.friendly(), true);
+                    return Vec::new();
+                }
+            },
+        };
+        self.push_target = Some(Ok(target.clone()));
+        self.prompt = Some(Prompt {
+            kind: PromptKind::ConfirmPush { target },
+            input: String::new(),
+        });
+        self.dirty = true;
+        Vec::new()
+    }
+
+    /// `L`: flip the marker and the managed pre-push hook for this repository.
+    pub fn toggle_push_lock(&mut self) {
+        match crate::push_lock::toggle_push_lock(&self.root) {
+            Ok((locked, _status)) => {
+                self.push_locked = locked;
+                self.toast(
+                    if locked {
+                        "Push locked — AI blocked (P still pushes)"
+                    } else {
+                        "Push unlocked"
+                    },
+                    false,
+                );
+            }
+            Err(error) => self.toast(error.to_string(), true),
+        }
     }
 
     fn start_revert(&mut self) {
@@ -1310,7 +1281,7 @@ impl App {
             return;
         };
         let mut keep = true;
-        match prompt.kind {
+        match prompt.kind.clone() {
             PromptKind::Note => match key.code {
                 KeyCode::Esc => keep = false,
                 KeyCode::Enter => {
@@ -1357,18 +1328,24 @@ impl App {
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
                 _ => {}
             },
-            PromptKind::CommitMessage { .. } => match key.code {
+            PromptKind::CommitMessage {
+                staged: _,
+                ref suggestion,
+            } => match key.code {
                 KeyCode::Esc => keep = false,
+                KeyCode::Tab | KeyCode::Right if prompt.input.is_empty() => {
+                    prompt.input = suggestion.clone();
+                }
                 KeyCode::Enter => {
-                    keep = false;
-                    let msg = prompt.input.trim().to_string();
-                    if msg.is_empty() {
-                        self.toast("Commit message cannot be empty", true);
+                    let message = prompt.input.trim().to_string();
+                    if message.is_empty() {
+                        self.toast("Commit message required", true);
                     } else {
+                        keep = false;
                         jobs.push(Job {
                             root: self.root.clone(),
                             scope: self.scope,
-                            action: JobAction::Commit { message: msg },
+                            action: JobAction::Commit { message },
                         });
                     }
                 }
@@ -1380,136 +1357,36 @@ impl App {
                 }
                 _ => {}
             },
-            PromptKind::ConfirmStageAllAndCommit { count } => match key.code {
+            PromptKind::ConfirmStageAllAndCommit {
+                count,
+                ref suggestion,
+            } => match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    keep = false;
                     jobs.push(Job {
                         root: self.root.clone(),
                         scope: self.scope,
-                        action: JobAction::StageAll {
-                            notify_commit_hint: false,
-                        },
+                        action: JobAction::StageAll,
                     });
                     self.prompt = Some(Prompt {
-                        kind: PromptKind::CommitMessage { staged: count },
+                        kind: PromptKind::CommitMessage {
+                            staged: count,
+                            suggestion: suggestion.clone(),
+                        },
                         input: String::new(),
                     });
-                    self.dirty = true;
-                    return;
                 }
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
                 _ => {}
             },
-            PromptKind::ConfirmPush { ref target } => match key.code {
+            PromptKind::ConfirmPush { .. } => match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
                     keep = false;
-                    self.toast(
-                        format!("Pushing to {}/{}...", target.remote, target.branch),
-                        false,
-                    );
                     jobs.push(Job {
                         root: self.root.clone(),
                         scope: self.scope,
                         action: JobAction::Push,
                     });
-                }
-                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
-                _ => {}
-            },
-            PromptKind::BranchPicker { mut selected } => match key.code {
-                KeyCode::Esc => keep = false,
-                KeyCode::Up | KeyCode::Char('k') => {
-                    if !self.branches.is_empty() {
-                        selected = (selected + self.branches.len() - 1) % self.branches.len();
-                    }
-                    prompt.kind = PromptKind::BranchPicker { selected };
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    if !self.branches.is_empty() {
-                        selected = (selected + 1) % self.branches.len();
-                    }
-                    prompt.kind = PromptKind::BranchPicker { selected };
-                }
-                KeyCode::Char(ch) if ('1'..='9').contains(&ch) => {
-                    let idx = (ch as usize) - ('1' as usize);
-                    if idx < self.branches.len() {
-                        selected = idx;
-                    }
-                    prompt.kind = PromptKind::BranchPicker { selected };
-                }
-                KeyCode::Enter => {
-                    keep = false;
-                    if let Some(target) = self.branches.get(selected).cloned() {
-                        if self.current_branch.as_deref() == Some(target.as_str()) {
-                            self.toast(format!("Already on {target}"), false);
-                        } else {
-                            jobs.push(Job {
-                                root: self.root.clone(),
-                                scope: self.scope,
-                                action: JobAction::SwitchBranch {
-                                    target,
-                                    carry_changes: false,
-                                },
-                            });
-                        }
-                    }
-                }
-                _ => {}
-            },
-            PromptKind::ConfirmCarryBranch { ref target } => match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => {
-                    keep = false;
-                    jobs.push(Job {
-                        root: self.root.clone(),
-                        scope: self.scope,
-                        action: JobAction::SwitchBranch {
-                            target: target.clone(),
-                            carry_changes: true,
-                        },
-                    });
-                }
-                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
-                _ => {}
-            },
-            PromptKind::ConfirmStageEnv { commit_after, .. } => match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => {
-                    if commit_after {
-                        let count = self.available_unstaged_count().max(1);
-                        jobs.push(Job {
-                            root: self.root.clone(),
-                            scope: self.scope,
-                            action: JobAction::StageAll {
-                                notify_commit_hint: false,
-                            },
-                        });
-                        self.prompt = Some(Prompt {
-                            kind: PromptKind::CommitMessage { staged: count },
-                            input: String::new(),
-                        });
-                        self.dirty = true;
-                        return;
-                    }
-                    keep = false;
-                    jobs.push(Job {
-                        root: self.root.clone(),
-                        scope: self.scope,
-                        action: JobAction::StageAll {
-                            notify_commit_hint: true,
-                        },
-                    });
-                }
-                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
-                _ => {}
-            },
-            PromptKind::ConfirmCommitEnv { .. } => match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => {
-                    self.prompt = Some(Prompt {
-                        kind: PromptKind::CommitMessage {
-                            staged: self.staged_count,
-                        },
-                        input: String::new(),
-                    });
-                    self.dirty = true;
-                    return;
                 }
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
                 _ => {}
@@ -1686,23 +1563,10 @@ impl App {
         self.unstaged_count = output.unstaged_count;
         self.ahead_count = output.ahead_count;
         self.push_target = output.push_target;
-        self.branches = output.branches;
-        self.current_branch = output.current_branch;
-        self.unignored_env_paths = output.unignored_env_paths;
-        self.staged_unignored_env_paths = output.staged_unignored_env_paths;
-        if let Some(target) = output.prompt_carry_branch {
-            self.prompt = Some(Prompt {
-                kind: PromptKind::ConfirmCarryBranch { target },
-                input: String::new(),
-            });
-        } else if let Some(error) = output.error {
+        if let Some(error) = output.error {
             self.toast(error, true);
         } else if let Some(message) = output.message {
             self.toast(message, false);
-        } else if output.open_branch_picker {
-            self.open_branch_picker_from_state();
-        } else if output.open_push_prompt {
-            self.open_push_prompt_from_target();
         }
 
         let advanced = self.head.is_some() && output.head != self.head;
@@ -1965,16 +1829,14 @@ impl App {
         self.head_changed_at = None;
         self.committed = None;
         self.flash = None;
+        self.push_locked = crate::push_lock::is_push_locked(&self.root);
         self.staged_count = 0;
         self.unstaged_count = 0;
         self.ahead_count = 0;
         self.push_target = None;
+        self.lock_box = None;
         self.staged_box = None;
         self.push_box = None;
-        self.branches.clear();
-        self.current_branch = None;
-        self.unignored_env_paths.clear();
-        self.staged_unignored_env_paths.clear();
         self.pending = false;
         self.needs_refresh = false;
         self.dirty = true;

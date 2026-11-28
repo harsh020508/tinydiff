@@ -65,6 +65,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         }
         app.hit_map.clear();
         app.scope_boxes.clear();
+        app.lock_box = None;
+        app.staged_box = None;
+        app.push_box = None;
         if app.help_open {
             help::draw(frame, app, rail);
         }
@@ -122,6 +125,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         );
     } else {
         app.hit_map.clear();
+        app.lock_box = None;
+        app.staged_box = None;
+        app.push_box = None;
     }
 
     if app.help_open {

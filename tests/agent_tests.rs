@@ -50,7 +50,7 @@ const JSON_CASES: [JsonCase; 6] = [
         file: ".claude/settings.json",
         event: "SessionStart",
         wrapped: true,
-        managed: 4,
+        managed: 5,
     },
     JsonCase {
         id: "codex",
@@ -152,6 +152,17 @@ fn json_adapters_merge_idempotently_and_preserve_user_hooks() {
             "{} missing its managed command: {text}",
             case.id
         );
+        if case.id == "claude" {
+            assert!(text.contains("PreToolUse"), "missing guard event: {text}");
+            assert!(
+                text.contains("\"matcher\": \"Bash\""),
+                "missing Bash matcher: {text}"
+            );
+            assert!(
+                text.contains("guard push --agent claude"),
+                "missing guard command: {text}"
+            );
+        }
         assert_eq!(
             managed_event_entries(&text, case.id),
             case.managed,
@@ -249,6 +260,14 @@ fn opencode_plugin_is_a_v2_default_definition() {
     // Events carry their own location: the signal must not run in OpenCode's dir.
     assert!(text.contains("cwd: typeof directory"));
     assert!(text.contains("event.location?.directory"));
+    // tool.execute.before throws before a locked push reaches the agent.
+    assert!(text.contains("tool.execute.before"), "{text}");
+    assert!(text.contains("spawnSync(\"tinydiff\""), "{text}");
+    assert!(
+        text.contains("[\"guard\", \"push\", \"--agent\", \"opencode\"]"),
+        "{text}"
+    );
+    assert!(text.contains("throw new Error(reason)"), "{text}");
 
     let second = adapter.install(&ctx).expect("second install");
     assert!(!second.changed);

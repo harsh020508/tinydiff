@@ -194,12 +194,25 @@ pub enum GitError {
     Spawn(io::Error),
     /// `git` exited non-zero.
     Git { args: Vec<String>, stderr: String },
-    /// User-facing validation or distilled command error message.
-    Message(String),
     /// Path is not inside a Git repository.
     NotARepo(PathBuf),
     /// I/O error reading a file.
     Io(io::Error),
+    /// A friendly, already-distilled one-line message.
+    Message(String),
+}
+
+impl GitError {
+    /// One-line message safe to show in the footer.
+    pub fn friendly(&self) -> String {
+        match self {
+            GitError::Message(message) => message.clone(),
+            GitError::Git { stderr, .. } => friendly_stderr(stderr),
+            GitError::Spawn(err) => format!("cannot run git: {err}"),
+            GitError::NotARepo(path) => format!("not a git repository: {}", path.display()),
+            GitError::Io(err) => format!("io error: {err}"),
+        }
+    }
 }
 
 impl fmt::Display for GitError {
@@ -209,21 +222,11 @@ impl fmt::Display for GitError {
             GitError::Git { args, stderr } => {
                 write!(f, "git {} failed: {}", args.join(" "), stderr.trim())
             }
-            GitError::Message(msg) => f.write_str(msg),
             GitError::NotARepo(path) => write!(f, "not a git repository: {}", path.display()),
             GitError::Io(err) => write!(f, "io error: {err}"),
+            GitError::Message(message) => f.write_str(message),
         }
     }
-}
-
-/// Summary of the current branch and remote push target.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PushTarget {
-    pub branch: String,
-    pub remote: String,
-    /// `Some(n)` when an upstream tracking branch exists (`@{u}..HEAD`),
-    /// `None` for a new local branch without an upstream yet.
-    pub ahead_count: Option<usize>,
 }
 
 impl std::error::Error for GitError {}
@@ -232,6 +235,55 @@ impl From<io::Error> for GitError {
     fn from(err: io::Error) -> Self {
         GitError::Io(err)
     }
+}
+
+/// Where a confirmed `P` would push, resolved before asking for confirmation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushTarget {
+    pub remote: String,
+    pub branch: String,
+    /// Commits that would be sent; `0` after a successful push.
+    pub ahead: usize,
+    /// `true` when the remote branch does not have an upstream yet.
+    pub is_new: bool,
+}
+
+impl PushTarget {
+    /// `origin/main`, for prompts and toasts.
+    pub fn label(&self) -> String {
+        format!("{}/{}", self.remote, self.branch)
+    }
+}
+
+fn friendly_stderr(stderr: &str) -> String {
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("user.name") || lower.contains("user.email") || lower.contains("empty ident")
+    {
+        return "Set git user.name and user.email, then press g again".to_string();
+    }
+    if lower.contains("non-fast-forward")
+        || lower.contains("fetch first")
+        || lower.contains("stale info")
+        || lower.contains("rejected")
+    {
+        return "Push rejected — pull or rebase, then press P again".to_string();
+    }
+    if lower.contains("authentication failed")
+        || lower.contains("could not read username")
+        || lower.contains("permission denied")
+        || lower.contains("terminal prompts disabled")
+    {
+        return "Push authentication failed — check your Git credentials".to_string();
+    }
+    if lower.contains("detached head") {
+        return "Detached HEAD — switch to a branch first".to_string();
+    }
+    stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("Git command failed")
+        .to_string()
 }
 
 /// An opened repository; cheap to clone.
@@ -244,13 +296,8 @@ impl Repo {
     /// Open the repository containing `start`.
     pub fn open<P: AsRef<Path>>(start: P) -> Result<Self, GitError> {
         let start = start.as_ref();
-        let output = Command::new("git")
-            .current_dir(start)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .arg("-c")
-            .arg("core.quotepath=false")
+        let output = git_command(start)
             .args(["rev-parse", "--show-toplevel"])
-            .stdin(Stdio::null())
             .output()
             .map_err(GitError::Spawn)?;
         if !output.status.success() {
@@ -323,15 +370,146 @@ impl Repo {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new("git");
+        let mut command = git_command(&self.root);
+        command.args(args);
         command
-            .current_dir(&self.root)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .arg("-c")
-            .arg("core.quotepath=false")
-            .args(args)
-            .stdin(Stdio::null());
-        command
+    }
+
+    /// Staged file paths from `git diff --cached --name-status -z`.
+    pub fn staged_paths(&self) -> Result<Vec<String>, GitError> {
+        let out = self.git(&["diff", "--cached", "--name-status", "-z"])?;
+        let fields: Vec<&str> = out.split('\0').filter(|field| !field.is_empty()).collect();
+        let mut paths = Vec::new();
+        let mut cursor = 0usize;
+        while cursor < fields.len() {
+            let status = fields[cursor].trim();
+            cursor += 1;
+            // Rename/copy records carry the old path first.
+            if status.starts_with('R') || status.starts_with('C') {
+                cursor += 1;
+            }
+            if let Some(path) = fields.get(cursor) {
+                paths.push((*path).to_string());
+                cursor += 1;
+            }
+        }
+        Ok(paths)
+    }
+
+    /// Number of staged files.
+    pub fn staged_file_count(&self) -> Result<usize, GitError> {
+        Ok(self.staged_paths()?.len())
+    }
+
+    /// Stage every tracked and untracked change; returns the staged file count.
+    pub fn stage_all(&self) -> Result<usize, GitError> {
+        self.git(&["add", "-A"])?;
+        self.staged_file_count()
+    }
+
+    /// Commit the current index; returns the short `HEAD` oid.
+    pub fn commit_staged(&self, message: &str) -> Result<String, GitError> {
+        if message.trim().is_empty() {
+            return Err(GitError::Message("Commit message required".to_string()));
+        }
+        self.git(&["commit", "-m", message])?;
+        Ok(self
+            .git(&["rev-parse", "--short", "HEAD"])?
+            .trim()
+            .to_string())
+    }
+
+    /// Resolve the branch, remote and ahead count without contacting a remote.
+    pub fn push_preview(&self) -> Result<PushTarget, GitError> {
+        let branch = match self.git(&["symbolic-ref", "--quiet", "--short", "HEAD"]) {
+            Ok(value) => value.trim().to_string(),
+            Err(_) => {
+                return Err(GitError::Message(
+                    "Detached HEAD — switch to a branch first".to_string(),
+                ))
+            }
+        };
+        if branch.is_empty() {
+            return Err(GitError::Message(
+                "Detached HEAD — switch to a branch first".to_string(),
+            ));
+        }
+
+        if let Ok(upstream) =
+            self.git(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+        {
+            let upstream = upstream.trim();
+            let remote = upstream
+                .split_once('/')
+                .map(|(remote, _)| remote)
+                .unwrap_or("origin")
+                .to_string();
+            let ahead = self
+                .git(&["rev-list", "--count", "@{u}..HEAD"])?
+                .trim()
+                .parse()
+                .unwrap_or(0);
+            return Ok(PushTarget {
+                remote,
+                branch,
+                ahead,
+                is_new: false,
+            });
+        }
+
+        let remotes_out = self.git(&["remote"])?;
+        let remotes: Vec<&str> = remotes_out
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let key = format!("branch.{branch}.remote");
+        let configured = self
+            .git(&["config", "--get", key.as_str()])
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        let remote = configured
+            .filter(|value| remotes.iter().any(|remote| remote == value))
+            .or_else(|| {
+                if remotes.contains(&"origin") {
+                    Some("origin".to_string())
+                } else {
+                    remotes.first().map(|remote| (*remote).to_string())
+                }
+            })
+            .ok_or_else(|| {
+                GitError::Message("No remote configured — add origin first".to_string())
+            })?;
+        let ahead = if self.head_oid()?.is_some() {
+            self.git(&["rev-list", "--count", "HEAD"])?
+                .trim()
+                .parse()
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        Ok(PushTarget {
+            remote,
+            branch,
+            ahead,
+            is_new: true,
+        })
+    }
+
+    /// Push the current branch without `--force`, allowing our own hook through.
+    pub fn push_current(&self) -> Result<String, GitError> {
+        let target = self.push_preview()?;
+        let refspec = format!("HEAD:refs/heads/{}", target.branch);
+        let mut command = self.command(&["push", "--porcelain", &target.remote, &refspec]);
+        command.env("TINYDIFF_ALLOW_PUSH", "1");
+        let output = command.output().map_err(GitError::Spawn)?;
+        if !output.status.success() {
+            return Err(GitError::Message(friendly_stderr(
+                &String::from_utf8_lossy(&output.stderr),
+            )));
+        }
+        Ok(format!("Pushed to {}", target.label()))
     }
 
     /// `HEAD` oid, or `None` for an unborn branch.
@@ -585,268 +763,79 @@ impl Repo {
             },
         }
     }
-
-    /// Count files currently staged in the index.
-    pub fn staged_file_count(&self) -> Result<usize, GitError> {
-        let out = self.git(&["diff", "--cached", "--name-only"])?;
-        Ok(out.lines().filter(|line| !line.trim().is_empty()).count())
-    }
-
-    /// Count modified and untracked files not yet staged in the index.
-    pub fn unstaged_file_count(&self) -> Result<usize, GitError> {
-        let tracked = self.git(&["diff", "--name-only"])?;
-        let untracked = self.git(&["ls-files", "--others", "--exclude-standard"])?;
-        let tracked_count = tracked
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .count();
-        let untracked_count = untracked
-            .lines()
-            .filter(|line| !line.trim().is_empty())
-            .count();
-        Ok(tracked_count + untracked_count)
-    }
-
-    /// Stage every working-tree change (`git add -A`) and return the staged file count.
-    pub fn stage_all(&self) -> Result<usize, GitError> {
-        self.git(&["add", "-A"])?;
-        self.staged_file_count()
-    }
-
-    /// Commit staged changes with `message`, returning the short commit hash.
-    pub fn commit_staged(&self, message: &str) -> Result<String, GitError> {
-        let trimmed = message.trim();
-        if trimmed.is_empty() {
-            return Err(GitError::Message(
-                "Commit message cannot be empty".to_string(),
-            ));
-        }
-        if self.staged_file_count()? == 0 {
-            return Err(GitError::Message(
-                "Nothing staged — press a or A first".to_string(),
-            ));
-        }
-        if let Err(err) = self.git(&["commit", "-m", trimmed]) {
-            return Err(distill_git_error(err));
-        }
-        let sha = self.git(&["rev-parse", "--short", "HEAD"])?;
-        Ok(sha.trim().to_string())
-    }
-
-    /// Resolve current branch, remote, and ahead count without touching the network.
-    pub fn push_preview(&self) -> Result<PushTarget, GitError> {
-        let branch = match self.git(&["symbolic-ref", "--quiet", "--short", "HEAD"]) {
-            Ok(name) => {
-                let name = name.trim().to_string();
-                if name.is_empty() {
-                    return Err(GitError::Message(
-                        "Detached HEAD — switch to a branch first".to_string(),
-                    ));
-                }
-                name
-            }
-            Err(_) => {
-                return Err(GitError::Message(
-                    "Detached HEAD — switch to a branch first".to_string(),
-                ));
-            }
-        };
-        if self.head_oid()?.is_none() {
-            return Err(GitError::Message(
-                "No commits yet — commit before pushing".to_string(),
-            ));
-        }
-
-        let configured_remote = self
-            .git(&["config", &format!("branch.{branch}.remote")])
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-
-        if let Ok(upstream) =
-            self.git(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
-        {
-            let upstream = upstream.trim();
-            let remote = configured_remote.unwrap_or_else(|| {
-                upstream
-                    .split('/')
-                    .next()
-                    .filter(|part| !part.is_empty())
-                    .unwrap_or("origin")
-                    .to_string()
-            });
-            let ahead_raw = self.git(&["rev-list", "--count", "@{u}..HEAD"])?;
-            let ahead = ahead_raw.trim().parse::<usize>().unwrap_or(0);
-            Ok(PushTarget {
-                branch,
-                remote,
-                ahead_count: Some(ahead),
-            })
-        } else {
-            let remote = configured_remote.unwrap_or_else(|| "origin".to_string());
-            Ok(PushTarget {
-                branch,
-                remote,
-                ahead_count: None,
-            })
-        }
-    }
-
-    /// Push the active branch non-interactively (never `--force`).
-    pub fn push_current(&self) -> Result<String, GitError> {
-        let target = self.push_preview()?;
-        let res = if target.ahead_count.is_some() {
-            self.git(&["push"])
-        } else {
-            self.git(&["push", "-u", &target.remote, &target.branch])
-        };
-        match res {
-            Ok(_) => Ok(format!("Pushed to {}/{}", target.remote, target.branch)),
-            Err(err) => Err(distill_git_error(err)),
-        }
-    }
-
-    /// Currently checked-out branch name, or `None` when `HEAD` is detached.
-    pub fn current_branch(&self) -> Result<Option<String>, GitError> {
-        match self.git(&["symbolic-ref", "--quiet", "--short", "HEAD"]) {
-            Ok(name) => {
-                let trimmed = name.trim().to_string();
-                Ok(if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed)
-                })
-            }
-            Err(_) => Ok(None),
-        }
-    }
-
-    /// Sorted list of local branch names under `refs/heads/`.
-    pub fn list_local_branches(&self) -> Result<Vec<String>, GitError> {
-        let out = self.git(&["for-each-ref", "--format=%(refname:short)", "refs/heads/"])?;
-        let mut branches: Vec<String> = out
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(ToString::to_string)
-            .collect();
-        branches.sort();
-        branches.dedup();
-        Ok(branches)
-    }
-
-    /// Safely switch to `target` without discarding local edits.
-    pub fn switch_branch(&self, target: &str, carry_changes: bool) -> Result<String, GitError> {
-        let trimmed = target.trim();
-        if trimmed.is_empty() {
-            return Err(GitError::Message("Branch name cannot be empty".to_string()));
-        }
-        if self.current_branch()?.as_deref() == Some(trimmed) {
-            return Err(GitError::Message(format!("Already on {trimmed}")));
-        }
-        let args = if carry_changes {
-            vec!["switch", "--merge", trimmed]
-        } else {
-            vec!["switch", trimmed]
-        };
-        match self.git(&args) {
-            Ok(_) => Ok(format!("Switched to {trimmed}")),
-            Err(err) => Err(distill_git_error(err)),
-        }
-    }
-
-    /// Return `true` when `path` is matched by `.gitignore` rules (`--no-index`).
-    pub fn is_path_ignored(&self, path: &str) -> Result<bool, GitError> {
-        let output = self
-            .command(&["check-ignore", "-q", "--no-index", "--", path])
-            .output()
-            .map_err(GitError::Spawn)?;
-        match output.status.code() {
-            Some(0) => Ok(true),
-            Some(1) => Ok(false),
-            _ => Err(GitError::Git {
-                args: vec![
-                    "check-ignore".into(),
-                    "-q".into(),
-                    "--no-index".into(),
-                    "--".into(),
-                    path.into(),
-                ],
-                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-            }),
-        }
-    }
-
-    /// Working-tree `.env`-style paths that are NOT ignored by Git (excluding templates).
-    pub fn find_unignored_env_paths(&self) -> Result<Vec<String>, GitError> {
-        let tracked = self.git(&["diff", "--name-only", "-z"])?;
-        let untracked = self.git(&["ls-files", "--others", "--exclude-standard", "-z"])?;
-        let mut candidates: Vec<String> = tracked
-            .split('\0')
-            .chain(untracked.split('\0'))
-            .map(str::trim)
-            .filter(|path| !path.is_empty() && is_sensitive_env_path(path))
-            .map(ToString::to_string)
-            .collect();
-        self.filter_unignored_paths(&mut candidates)?;
-        Ok(candidates)
-    }
-
-    /// Staged `.env`-style paths in the index that are NOT ignored by Git.
-    pub fn find_staged_unignored_env_paths(&self) -> Result<Vec<String>, GitError> {
-        let staged = self.git(&["diff", "--cached", "--name-only", "-z"])?;
-        let mut candidates: Vec<String> = staged
-            .split('\0')
-            .map(str::trim)
-            .filter(|path| !path.is_empty() && is_sensitive_env_path(path))
-            .map(ToString::to_string)
-            .collect();
-        self.filter_unignored_paths(&mut candidates)?;
-        Ok(candidates)
-    }
-
-    fn filter_unignored_paths(&self, candidates: &mut Vec<String>) -> Result<(), GitError> {
-        candidates.sort();
-        candidates.dedup();
-        let mut unignored = Vec::with_capacity(candidates.len());
-        for path in candidates.iter() {
-            if !self.is_path_ignored(path)? {
-                unignored.push(path.clone());
-            }
-        }
-        *candidates = unignored;
-        Ok(())
-    }
 }
 
-fn is_sensitive_env_path(path: &str) -> bool {
-    let Some(name) = Path::new(path).file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    if name != ".env" && !name.starts_with(".env.") {
-        return false;
-    }
-    !matches!(
-        name,
-        ".env.example" | ".env.sample" | ".env.template" | ".env.dist"
-    )
+/// Shared Git invocation hardening: always repo-rooted, quoted paths off, and
+/// no interactive credential prompt.
+fn git_command(root: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .current_dir(root)
+        .arg("-c")
+        .arg("core.quotepath=false")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null());
+    command
 }
 
-fn first_error_line(stderr: &str) -> String {
-    stderr
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with("hint:"))
-        .or_else(|| stderr.lines().map(str::trim).find(|line| !line.is_empty()))
-        .unwrap_or("git command failed")
+fn is_doc(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.starts_with("docs/")
+        || lower.starts_with("doc/")
+        || lower.ends_with(".md")
+        || lower.contains("changelog")
+        || lower == "license"
+}
+
+fn is_test(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.starts_with("tests/")
+        || lower.contains("test")
+        || lower.contains("spec")
+        || lower.ends_with("_test.rs")
+}
+
+fn fit_message(message: String) -> String {
+    if message.chars().count() <= 59 {
+        return message;
+    }
+    message
+        .chars()
+        .take(59)
+        .collect::<String>()
+        .trim_end()
         .to_string()
 }
 
-fn distill_git_error(err: GitError) -> GitError {
-    match err {
-        GitError::Git { stderr, .. } => GitError::Message(first_error_line(&stderr)),
-        other => other,
+/// Deterministic, offline commit-message suggestion.
+///
+/// `paths = None` reads the staged diff; `Some(paths)` lets the stage-all
+/// confirmation suggest from the files it is about to save.
+pub fn suggest_commit_message(root: &Path, paths: Option<&[String]>) -> String {
+    let staged;
+    let selected: &[String] = match paths {
+        Some(paths) => paths,
+        None => {
+            staged = Repo::open(root)
+                .and_then(|repo| repo.staged_paths())
+                .unwrap_or_default();
+            &staged
+        }
+    };
+    if selected.is_empty() {
+        return "Update files".to_string();
     }
+    let message = if selected.iter().all(|path| is_doc(path)) {
+        "Update documentation".to_string()
+    } else if selected.iter().all(|path| is_test(path)) {
+        "Update tests".to_string()
+    } else if selected.len() == 1 {
+        let name = selected[0].rsplit('/').next().unwrap_or(&selected[0]);
+        format!("Update {name}")
+    } else {
+        format!("Update {} files", selected.len())
+    };
+    fit_message(message)
 }
 
 fn is_binary(bytes: &[u8]) -> bool {
@@ -1076,4 +1065,75 @@ fn parse_hunk_header(header: &str) -> (u32, u32, u32, u32, String) {
         }
     }
     (old_start, old_len, new_start, new_len, section)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commit_suggestions_are_deterministic_and_short() {
+        let docs = vec!["README.md".to_string(), "docs/usage.md".to_string()];
+        let tests = vec![
+            "tests/ui_tests.rs".to_string(),
+            "src/patch_test.rs".to_string(),
+        ];
+        let one = vec!["src/git.rs".to_string()];
+        let many = vec!["src/a.rs".to_string(), "src/b.rs".to_string()];
+        assert_eq!(
+            suggest_commit_message(Path::new("."), Some(&docs)),
+            "Update documentation"
+        );
+        assert_eq!(
+            suggest_commit_message(Path::new("."), Some(&tests)),
+            "Update tests"
+        );
+        assert_eq!(
+            suggest_commit_message(Path::new("."), Some(&one)),
+            "Update git.rs"
+        );
+        assert_eq!(
+            suggest_commit_message(Path::new("."), Some(&many)),
+            "Update 2 files"
+        );
+        for path in [&docs, &tests, &one, &many] {
+            let message = suggest_commit_message(Path::new("."), Some(path));
+            assert!(message.chars().count() < 60, "{message}");
+        }
+    }
+
+    #[test]
+    fn long_suggestions_fit_under_sixty_characters() {
+        let paths = vec!["a/very-long-file-name-that-goes-on-and-on.rs".to_string()];
+        let message = suggest_commit_message(Path::new("."), Some(&paths));
+        assert!(message.chars().count() < 60, "{message}");
+    }
+
+    #[test]
+    fn git_errors_are_distilled_to_one_line() {
+        let identity = GitError::Git {
+            args: vec!["commit".to_string()],
+            stderr: "Author identity unknown\n  git config user.email".to_string(),
+        };
+        assert_eq!(
+            identity.friendly(),
+            "Set git user.name and user.email, then press g again"
+        );
+        let rejected = GitError::Git {
+            args: vec!["push".to_string()],
+            stderr: "! [rejected] main -> main (non-fast-forward)".to_string(),
+        };
+        assert_eq!(
+            rejected.friendly(),
+            "Push rejected — pull or rebase, then press P again"
+        );
+        let auth = GitError::Git {
+            args: vec!["push".to_string()],
+            stderr: "fatal: Authentication failed for 'https://example.test/repo'".to_string(),
+        };
+        assert_eq!(
+            auth.friendly(),
+            "Push authentication failed — check your Git credentials"
+        );
+    }
 }
