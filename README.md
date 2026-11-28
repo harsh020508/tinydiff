@@ -7,7 +7,8 @@
 [![npm](https://img.shields.io/npm/v/tinydiff?logo=npm)](https://www.npmjs.com/package/tinydiff)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-![tinydiff demo](assets/demo.gif)
+<!-- TODO: add `assets/demo.gif` (see `assets/demo.tape`, `vhs assets/demo.tape`); placeholder until the recorded demo is added. -->
+<!-- ![tinydiff demo](assets/demo.gif) -->
 
 Your agent edits five files. Your terminal shows one scrollback of tool calls. `tinydiff` puts the actual diff in a narrow rail beside the prompt and keeps it live while the agent works: review hunks, accept them to the index, revert a bad one, copy it back with file and line numbers, all without leaving the session.
 
@@ -69,13 +70,17 @@ Auto-open works in **tmux**, **Windows Terminal**, **WezTerm**, **Zellij** and *
 
 Every merge is non-destructive and idempotent: your unrelated hooks and JSON keys survive setup, a second setup adds nothing, and uninstall restores the file. Cline's existing `TaskStart` script is chained and restored byte for byte. Codex requires its one-time `/hooks` trust review; OpenCode needs a restart to load the plugin.
 
+## Zero-config theme matching
+
+tinydiff **automatically matches the paired agent's active theme** — no theme key, no setup. It reads each agent's real config (OpenCode `kv.json`/`tui.json(c)`, Claude `settings*.json` + `custom:`, Codex `config.toml`, Gemini `settings.json`, Copilot, Cursor, Droid, Cline, Aider; `COLORFGBG` for shell), resolves shared presets (`everforest`, `nord`, `catppuccin`, `gruvbox`, `tokyonight`, `dracula`, `rosepine`, `solarized`, `monokai`, `github-dark`, …), and **live-reloads** on any change, including atomic temp-file rewrites, honoring `NO_COLOR`. Scope switcher: `Unreviewed · All · Commit`. Matte truecolor; no pure-black seams.
+
 ## Keys and mouse
 
 | Key | Action |
 | --- | --- |
 | `j` / `k`, `↓` / `↑` | Move selection, skipping separators |
 | `Enter` | Fold / unfold a file |
-| `Tab` | Cycle scope: Unreviewed → All (HEAD) → Last Commit |
+| `Tab` | Cycle scope: `Unreviewed · All · Commit` |
 | `a` | Accept the focused hunk into the index |
 | `x` | Revert the focused hunk (asks first) |
 | `u` | Undo the last revert |
@@ -84,11 +89,12 @@ Every merge is non-destructive and idempotent: your unrelated hooks and JSON key
 | `w` | Toggle wrapping |
 | `z` | Fold to a two-line ticker |
 | `←` / `→` | Pan long lines |
+| `[` / `]` | Resize the split pane narrower / wider (native `tmux`/`wezterm`/`zellij`/`kitty`; Windows Terminal: `Alt+Shift+←` / `Alt+Shift+→`) |
 | `1`–`4` | Switch MRU repo tabs (`--follow`) |
 | Wheel / click | Scroll, select, fold, switch tabs |
 | `q` | Quit (and remember this repo as dismissed) |
 
-`--follow` tracks the focused repository across panes and keeps each repo's scroll position, folds and scope in memory. The header shows the active agent badge, e.g. `my-app (claude) · api (opencode)`.
+`--follow` tracks the focused repository across panes and keeps each repo's scroll position, folds and scope in memory. The header shows the active agent badge, e.g. `my-app · claude · api · opencode`.
 
 ## Why it feels small
 

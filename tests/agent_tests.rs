@@ -556,15 +556,20 @@ fn spawned_follow_process_honours_the_window_key_across_panes() {
     session::record_dismissal(&shared, &repo.to_string_lossy()).expect("seed dismissal");
 
     // The child gets a different WT_SESSION, exactly like a freshly split pane.
+    // `XDG_RUNTIME_DIR` is cleared so the child's runtime base matches `shared`
+    // (`$HOME/.tinydiff`); otherwise on Linux CI the child reads a different
+    // lockfile dir and never sees the `--window-key` dismissal.
     let mut child = Command::new(env!("CARGO_BIN_EXE_tinydiff"))
         .args(["--follow", "--window-key", "pane-shared"])
         .current_dir(&repo)
         .env("HOME", &home)
         .env("USERPROFILE", &home)
         .env("WT_SESSION", "guid-right-pane")
+        .env_remove("XDG_RUNTIME_DIR")
+        .env_remove("TINYDIFF_DIR")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("spawn the follow rail");
 
@@ -580,8 +585,20 @@ fn spawned_follow_process_honours_the_window_key_across_panes() {
         std::thread::sleep(Duration::from_millis(25));
     }
     let _ = child.kill();
-    let _ = child.wait();
-    assert!(cleared, "the spawned --follow process ignored --window-key");
+    let exit = child.wait();
+    // Capture the child's exit status + stderr for diagnostics if it failed.
+    let mut stderr = String::new();
+    if let Some(mut pipe) = child.stderr.take() {
+        use std::io::Read;
+        let _ = pipe.read_to_string(&mut stderr);
+    }
+    let lock = shared.paths.lock_file("pane-shared");
+    assert!(
+        cleared,
+        "the spawned --follow process ignored --window-key\n  exit={exit:?}\n  stderr={stderr}\n  lock={}\n  home={}",
+        lock.display(),
+        home.display()
+    );
 
     // Guard the premise: without the flag the same child would derive "wt".
     let derived = Session::from_env(
