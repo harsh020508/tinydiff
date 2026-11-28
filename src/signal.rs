@@ -149,8 +149,24 @@ pub fn execute(request: &SignalRequest) -> SignalOutcome {
         SessionPaths::from_env(&request.env),
         detect_window_key(&request.env),
     );
+
+    // Launch events (explicit agent invocation) clear any prior dismissal so
+    // the rail reliably appears beside the agent. Passive `cwd` events honor
+    // dismissal so browsing folders doesn't re-pop a closed rail.
+    if request.event.is_launch() {
+        if let Err(error) = crate::session::clear_dismissal(&session) {
+            return outcome(
+                protocol,
+                SignalAction::Failed,
+                Some(repo),
+                started,
+                Some(format!("cannot clear dismissal: {error}")),
+            );
+        }
+    }
+
     let root = repo.to_string_lossy().into_owned();
-    if dismissal_active(&session, &root) {
+    if !request.event.is_launch() && dismissal_active(&session, &root) {
         return outcome(protocol, SignalAction::Dismissed, Some(repo), started, None);
     }
 
@@ -318,6 +334,32 @@ mod tests {
         assert_eq!(result.action, SignalAction::Dismissed);
         assert_eq!(result.stdout(), "{}\n");
         assert!(read_focus(&session).is_none());
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn launch_event_clears_dismissal_cooldown() {
+        let home = temp_home("launch");
+        let root = repo(&home);
+        let session = session(&home);
+        session::record_dismissal(&session, &root.to_string_lossy()).expect("dismiss");
+
+        // A cwd event (passive directory change) honors dismissal
+        let cwd_result = execute(&request("opencode", &home, &root, false));
+        assert_eq!(cwd_result.action, SignalAction::Dismissed);
+
+        // A launch event (explicit agent invocation) clears dismissal
+        let mut launch_req = request("opencode", &home, &root, false);
+        launch_req.event = SignalEvent::Launch;
+        let launch_result = execute(&launch_req);
+        assert_ne!(launch_result.action, SignalAction::Dismissed);
+
+        // Verify dismissal was actually cleared
+        assert!(!session::dismissal_active(
+            &session,
+            &root.to_string_lossy()
+        ));
+
         let _ = fs::remove_dir_all(home);
     }
 

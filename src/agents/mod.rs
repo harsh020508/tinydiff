@@ -28,6 +28,7 @@ pub mod shell;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignalEvent {
     Start,
+    Launch,
     CwdChanged,
     FileEdited,
     End,
@@ -37,6 +38,7 @@ impl SignalEvent {
     pub fn as_str(self) -> &'static str {
         match self {
             SignalEvent::Start => "start",
+            SignalEvent::Launch => "launch",
             SignalEvent::CwdChanged => "cwd",
             SignalEvent::FileEdited => "file",
             SignalEvent::End => "end",
@@ -46,6 +48,7 @@ impl SignalEvent {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "start" => Some(SignalEvent::Start),
+            "launch" => Some(SignalEvent::Launch),
             "cwd" => Some(SignalEvent::CwdChanged),
             "file" | "edit" => Some(SignalEvent::FileEdited),
             "end" => Some(SignalEvent::End),
@@ -55,6 +58,10 @@ impl SignalEvent {
 
     pub fn is_end(self) -> bool {
         self == SignalEvent::End
+    }
+
+    pub fn is_launch(self) -> bool {
+        self == SignalEvent::Launch
     }
 }
 
