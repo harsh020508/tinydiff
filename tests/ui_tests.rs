@@ -316,8 +316,6 @@ fn keyboard_navigation_folds_reverts_and_cycles_scopes() {
     let _ = press(&mut app, KeyCode::Tab);
     assert_eq!(app.scope, Scope::LastCommit);
     let _ = press(&mut app, KeyCode::Tab);
-    assert_eq!(app.scope, Scope::Turn);
-    let _ = press(&mut app, KeyCode::Tab);
     assert_eq!(app.scope, Scope::Unreviewed);
 }
 
