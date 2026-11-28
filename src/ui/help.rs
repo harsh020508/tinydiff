@@ -61,7 +61,10 @@ pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
 
 /// All help lines wrapped to `width` content columns.
 pub fn wrapped_lines(width: usize) -> Vec<String> {
-    GROUPS.iter().flat_map(|group| wrap_text(group, width)).collect()
+    GROUPS
+        .iter()
+        .flat_map(|group| wrap_text(group, width))
+        .collect()
 }
 
 /// Draw the centered overlay over the rail. The caller has already confirmed
@@ -127,9 +130,7 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
         let first = rendered.len();
         for (offset, text) in wrapped.into_iter().enumerate() {
             let style = if offset == 0 {
-                Style::default()
-                    .fg(theme.text)
-                    .add_modifier(Modifier::BOLD)
+                Style::default().fg(theme.text).add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(theme.text_muted)
             };

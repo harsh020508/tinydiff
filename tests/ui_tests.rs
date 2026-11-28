@@ -601,3 +601,134 @@ fn review_comment_workflow_renders_badges_inline_lines_and_clears_with_shift_m()
     assert!(!cleared.contains("↳ clear me"), "{cleared}");
     assert!(!cleared.contains("1 note"), "{cleared}");
 }
+
+#[test]
+fn help_overlay_opens_closes_and_fits_from_26_to_120_columns() {
+    for width in [26u16, 36, 60, 120] {
+        let mut app = app_with(vec![auth_file()]);
+        let closed = render(&mut app, width, 24);
+        assert!(!closed.contains("Navigate & Click"), "width={width}");
+
+        press(&mut app, KeyCode::Char('?'));
+        assert!(app.help_open, "width={width}");
+        let opened = render(&mut app, width, 24);
+        assert!(opened.contains("Navigate & Click"), "width={width}");
+        assert!(opened.contains("Review:"), "width={width}");
+        assert!(opened.contains("Turn & Checkpoints:"), "width={width}");
+        assert!(opened.contains("Feedback:"), "width={width}");
+        assert!(opened.contains("Layout:"), "width={width}");
+        if width >= 40 {
+            assert!(
+                opened.contains("Review: a accept · x revert · u undo"),
+                "width={width}: {opened}"
+            );
+            assert!(
+                opened.contains("Turn & Checkpoints: Tab · s · R"),
+                "width={width}: {opened}"
+            );
+            assert!(
+                opened.contains("Feedback: m note · S send"),
+                "width={width}: {opened}"
+            );
+            assert!(
+                opened.contains("Layout: [ ] · w · z · q"),
+                "width={width}: {opened}"
+            );
+        }
+        for row in opened.lines() {
+            assert_eq!(
+                row.chars().count(),
+                width as usize,
+                "width={width}: {row:?}"
+            );
+        }
+
+        press(&mut app, KeyCode::Char('?'));
+        assert!(!app.help_open, "width={width}");
+    }
+}
+
+#[test]
+fn help_overlay_closes_with_esc_enter_and_any_click() {
+    for closer in [KeyCode::Esc, KeyCode::Enter] {
+        let mut app = app_with(vec![auth_file()]);
+        press(&mut app, KeyCode::Char('?'));
+        assert!(app.help_open);
+        press(&mut app, closer);
+        assert!(!app.help_open, "closer={closer:?}");
+    }
+
+    let mut app = app_with(vec![auth_file()]);
+    press(&mut app, KeyCode::Char('?'));
+    let _ = app.click(1, 3);
+    assert!(!app.help_open, "click anywhere closes the overlay");
+}
+
+#[test]
+fn footer_question_mark_opens_the_help_overlay() {
+    let mut app = app_with(vec![auth_file()]);
+    for width in [26u16, 36, 60, 120] {
+        let text = render(&mut app, width, 24);
+        assert!(text.contains('?'), "width={width}: {text}");
+        let (left, right, y) = app.help_box.expect("footer help hit target");
+        assert!(right > left, "width={width}");
+        let _ = app.click(left + 1, y);
+        assert!(app.help_open, "width={width}");
+        assert!(render(&mut app, width, 24).contains("Navigate & Click"));
+        press(&mut app, KeyCode::Esc);
+    }
+}
+
+#[test]
+fn row_two_scope_pills_switch_every_scope_at_narrow_and_wide_widths() {
+    for width in [26u16, 36, 60, 120] {
+        let mut probe = app_with(vec![auth_file(), route_file()]);
+        render(&mut probe, width, 24);
+        let boxes = probe.scope_boxes.clone();
+        assert_eq!(boxes.len(), 4, "width={width}: {boxes:?}");
+
+        for (left, right, y, target) in boxes {
+            let mut app = app_with(vec![auth_file(), route_file()]);
+            render(&mut app, width, 24);
+            app.scope = Scope::Unreviewed;
+            let jobs = app.click(left + (right - left) / 2, y);
+            assert_eq!(app.scope, target, "width={width} target={target:?}");
+            if target != Scope::Unreviewed {
+                assert!(!jobs.is_empty(), "scope switch schedules a refresh");
+            }
+        }
+    }
+}
+
+#[test]
+fn clean_tree_and_empty_turn_states_show_actionable_hints() {
+    let mut clean = app_with(Vec::new());
+    let text = render(&mut clean, 60, 24);
+    assert!(text.contains("Clean working tree"), "{text}");
+    assert!(text.contains("Watching demo for edits..."), "{text}");
+    assert!(
+        text.contains("Press ? for keys · Tab to switch scope"),
+        "{text}"
+    );
+
+    let mut turn = App::new(
+        PathBuf::from("/tmp/demo"),
+        Options {
+            scope: Scope::Turn,
+            ..Options::default()
+        },
+    );
+    turn.apply_output(output(&turn, Scope::Turn, Vec::new(), None));
+    let text = render(&mut turn, 60, 24);
+    assert!(text.contains("No turn checkpoint yet"), "{text}");
+    assert!(
+        text.contains("Send a prompt in your agent or press s to snapshot"),
+        "{text}"
+    );
+    assert!(!text.contains("Clean working tree"), "{text}");
+
+    for width in [26u16, 36, 60, 120] {
+        let _ = render(&mut clean, width, 24);
+        let _ = render(&mut turn, width, 24);
+    }
+}
