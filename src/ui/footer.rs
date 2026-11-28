@@ -149,40 +149,6 @@ pub fn hint_line(width: usize, ticker: bool) -> String {
     line
 }
 
-/// Colored hint segments: `theme.text` key + `theme.text_muted` label.
-fn hint_spans(width: usize, ticker: bool, theme: &Theme) -> Vec<Span<'static>> {
-    let key_style = Style::default().fg(theme.text);
-    let label_style = Style::default().fg(theme.text_muted);
-    let fit = fitted(width, ticker);
-    let mut spans = vec![Span::raw(" ")];
-    let mut first = true;
-
-    let push = |spans: &mut Vec<Span<'static>>, hint: &Hint, first: &mut bool| {
-        if !*first {
-            spans.push(Span::styled(SEPARATOR, label_style));
-        }
-        spans.push(Span::styled(hint.key, key_style));
-        spans.push(Span::raw(" "));
-        spans.push(Span::styled(hint.label, label_style));
-        *first = false;
-    };
-
-    if fit.only_quit {
-        let text = if fit.bare_quit {
-            QUIT.key.to_string()
-        } else {
-            QUIT.text()
-        };
-        spans.push(Span::styled(text, key_style));
-        return spans;
-    }
-    for hint in &fit.chosen {
-        push(&mut spans, hint, &mut first);
-    }
-    push(&mut spans, &QUIT, &mut first);
-    spans
-}
-
 fn clip_tail(text: &str, width: usize) -> String {
     let count = text.chars().count();
     if width == 0 {
@@ -261,115 +227,175 @@ pub fn review_hint_line(width: usize, ticker: bool, notes: usize) -> String {
     }
 }
 
-/// Colored hint segments when review comments are queued.
-fn review_hint_spans(
-    width: usize,
-    ticker: bool,
-    notes: usize,
-    theme: &Theme,
-) -> Vec<Span<'static>> {
-    let key_style = Style::default().fg(theme.text);
-    let label_style = Style::default().fg(theme.text_muted);
-    let accent_style = Style::default().fg(theme.accent);
-    if width == 0 {
-        return vec![Span::raw("")];
-    }
-    let budget = width - 1;
-    let badge = note_badge_text(notes);
-    let send = Hint {
-        key: "S",
-        label: "send",
-    };
-    let reserve = QUIT.text().chars().count() + SEPARATOR.chars().count();
+/// The subtle, always-clickable help hint at the far right of the footer.
+const HELP_HINT: &str = " ? help";
+const BARE_HELP: &str = "?";
 
-    enum Seg {
-        Badge(String),
-        KeyLabel(&'static str, &'static str),
-    }
-    impl Seg {
-        fn width(&self) -> usize {
-            match self {
-                Seg::Badge(s) => s.chars().count(),
-                Seg::KeyLabel(k, l) => k.chars().count() + 1 + l.chars().count(),
-            }
-        }
-    }
-
-    let mut pool = vec![Seg::Badge(badge), Seg::KeyLabel(send.key, send.label)];
-    let base: &'static [Hint] = if ticker { &TICKER_HINTS } else { &HINTS };
-    for h in base {
-        pool.push(Seg::KeyLabel(h.key, h.label));
-    }
-
-    let mut chosen = Vec::new();
-    let mut used = 0usize;
-    for seg in pool {
-        let cost = seg.width()
-            + if chosen.is_empty() {
-                0
-            } else {
-                SEPARATOR.chars().count()
-            };
-        if used + cost + reserve > budget {
-            break;
-        }
-        used += cost;
-        chosen.push(seg);
-    }
-
-    let mut spans = vec![Span::raw(" ")];
-    if chosen.is_empty() {
-        let text = if budget < QUIT.text().chars().count() {
-            QUIT.key.to_string()
-        } else {
-            QUIT.text()
-        };
-        spans.push(Span::styled(text, key_style));
-        return spans;
-    }
-
-    for (idx, seg) in chosen.iter().enumerate() {
-        if idx > 0 {
-            spans.push(Span::styled(SEPARATOR, label_style));
-        }
-        match seg {
-            Seg::Badge(s) => spans.push(Span::styled(s.clone(), accent_style)),
-            Seg::KeyLabel(k, l) => {
-                spans.push(Span::styled(*k, key_style));
-                spans.push(Span::raw(" "));
-                spans.push(Span::styled(*l, label_style));
-            }
-        }
-    }
-    spans.push(Span::styled(SEPARATOR, label_style));
-    spans.push(Span::styled(QUIT.key, key_style));
-    spans.push(Span::raw(" "));
-    spans.push(Span::styled(QUIT.label, label_style));
-    spans
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pill {
+    Staged,
+    Push,
 }
 
-/// The subtle, always-clickable help hint at the far right of the footer.
-const HELP_HINT: &str = " ?";
+fn candidate_texts(
+    staged: usize,
+    ahead: usize,
+    notes: usize,
+    ticker: bool,
+) -> Vec<(String, Option<Pill>)> {
+    let mut out = Vec::new();
+    if staged > 0 {
+        out.push((format!("{staged} staged · g commit"), Some(Pill::Staged)));
+    }
+    if ahead > 0 {
+        out.push((format!("↑{ahead} · P push"), Some(Pill::Push)));
+    }
+    if notes > 0 {
+        out.push((note_badge_text(notes), None));
+        out.push(("S send".to_string(), None));
+    }
+    let hints: &'static [Hint] = if ticker { &TICKER_HINTS } else { &HINTS };
+    for hint in hints {
+        out.push((hint.text(), None));
+    }
+    out
+}
+
+/// Greedy fit: whole segments only, reserving `q quit` and its separator.
+fn fit_candidates(
+    width: usize,
+    candidates: &[(String, Option<Pill>)],
+) -> Vec<(String, Option<Pill>)> {
+    let quit_width = QUIT.text().chars().count();
+    let separator_width = SEPARATOR.chars().count();
+    let has_quit = width >= quit_width;
+    let reserve = usize::from(has_quit) * quit_width;
+    let mut chosen = Vec::new();
+    let mut used = 0usize;
+    for candidate in candidates {
+        let before = usize::from(!chosen.is_empty()) * separator_width;
+        let after = usize::from(has_quit && !chosen.is_empty()) * separator_width;
+        let text_width = candidate.0.chars().count();
+        if used + before + text_width + after + reserve > width {
+            continue;
+        }
+        used += before + text_width;
+        chosen.push(candidate.clone());
+    }
+    chosen
+}
+
+/// Footer text for the workflow pills at `width`, used by width-gate tests.
+pub fn workflow_line(width: usize, staged: usize, ahead: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let help = if width >= HELP_HINT.chars().count() {
+        HELP_HINT
+    } else {
+        BARE_HELP
+    };
+    let budget = width
+        .saturating_sub((1 + PAD_X + PAD_X) as usize)
+        .saturating_sub(help.chars().count());
+    let candidates = candidate_texts(staged, ahead, 0, false);
+    let chosen = fit_candidates(budget, &candidates);
+    let mut text = String::from(" ");
+    for (index, (segment, _)) in chosen.iter().enumerate() {
+        if index > 0 {
+            text.push_str(SEPARATOR);
+        }
+        text.push_str(segment);
+    }
+    if budget >= QUIT.text().chars().count() {
+        if !chosen.is_empty() {
+            text.push_str(SEPARATOR);
+        }
+        text.push_str(&QUIT.text());
+    }
+    let gap = width.saturating_sub(text.chars().count() + help.chars().count());
+    text.push_str(&" ".repeat(gap));
+    text.push_str(help);
+    text
+}
+
+/// Colored workflow/hint segments with click boxes written back to `app`.
+fn workflow_spans(app: &mut App, width: usize, theme: &Theme, area: Rect) -> Vec<Span<'static>> {
+    app.staged_box = None;
+    app.push_box = None;
+    let candidates = candidate_texts(
+        app.staged_count,
+        app.ahead_count,
+        app.review_queue.count(),
+        app.ticker,
+    );
+    let chosen = fit_candidates(width, &candidates);
+    let key_style = Style::default().fg(theme.text);
+    let label_style = Style::default().fg(theme.text_muted);
+    let mut spans = vec![Span::raw(" ")];
+    let mut offset = 1usize;
+
+    for (index, (text, pill)) in chosen.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::styled(SEPARATOR, label_style));
+            offset += SEPARATOR.chars().count();
+        }
+        let style = match pill {
+            Some(Pill::Staged) => Style::default().fg(theme.added),
+            Some(Pill::Push) => Style::default().fg(theme.accent),
+            None => key_style,
+        };
+        let text_width = text.chars().count();
+        if let Some(pill) = pill {
+            let left = area.x.saturating_add(2).saturating_add(offset as u16);
+            let right = left.saturating_add(text_width as u16);
+            let box_value = (left, right, area.y);
+            match pill {
+                Pill::Staged => app.staged_box = Some(box_value),
+                Pill::Push => app.push_box = Some(box_value),
+            }
+        }
+        spans.push(Span::styled(text.clone(), style));
+        offset += text_width;
+    }
+
+    if width >= QUIT.text().chars().count() {
+        if !chosen.is_empty() {
+            spans.push(Span::styled(SEPARATOR, label_style));
+        }
+        spans.push(Span::styled(QUIT.key, key_style));
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(QUIT.label, label_style));
+    }
+    spans
+}
 
 fn spans_width(spans: &[Span<'static>]) -> usize {
     spans.iter().map(|span| span.content.chars().count()).sum()
 }
 
 pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
+    app.help_box = None;
+    app.staged_box = None;
+    app.push_box = None;
     if area.height == 0 || area.width == 0 {
-        app.help_box = None;
         return;
     }
     let theme = app.theme;
     let inner = inner_width(area.width);
-    let help_width = HELP_HINT.chars().count();
+    let help_text = if inner >= HELP_HINT.chars().count() {
+        HELP_HINT
+    } else {
+        BARE_HELP
+    };
+    let help_width = help_text.chars().count();
     let hints_width = inner.saturating_sub(help_width);
     let key_style = Style::default().fg(theme.text);
     let label_style = Style::default().fg(theme.text_muted);
 
     let mut spans: Vec<Span<'static>> = Vec::new();
     if let Some(prompt) = &app.prompt {
-        match prompt.kind {
+        match &prompt.kind {
             PromptKind::Note => {
                 spans.push(Span::styled("Note", key_style));
                 spans.push(Span::styled(" ", label_style));
@@ -381,7 +407,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
             }
             PromptKind::ReviewComment { file, hunk } => {
                 let target = app
-                    .prompt_target_label(file, hunk)
+                    .prompt_target_label(*file, *hunk)
                     .map(|label| format!("Comment @{label} > "))
                     .unwrap_or_else(|| "Comment > ".to_string());
                 let prefix = if target.chars().count() + 4 <= hints_width {
@@ -404,7 +430,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
                     key_style,
                 ));
             }
-            PromptKind::ConfirmRollback { ref short_oid } => {
+            PromptKind::ConfirmRollback { short_oid } => {
                 spans.push(Span::styled(
                     clip(
                         &format!("Rollback entire turn to {short_oid}? [y/N]"),
@@ -412,6 +438,48 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
                     ),
                     key_style,
                 ));
+            }
+            PromptKind::CommitMessage { staged, suggestion } => {
+                let prefix = format!("Commit message ({staged} files) > ");
+                let prefix_clipped = clip(&prefix, hints_width.saturating_sub(2));
+                let input_budget = hints_width.saturating_sub(prefix_clipped.chars().count() + 1);
+                let value = if prompt.input.is_empty() {
+                    format!("{suggestion} [Tab]")
+                } else {
+                    prompt.input.clone()
+                };
+                let value_style = if prompt.input.is_empty() {
+                    label_style
+                } else {
+                    key_style
+                };
+                spans.push(Span::styled(prefix_clipped, label_style));
+                spans.push(Span::styled(clip_tail(&value, input_budget), value_style));
+                spans.push(Span::styled("▏", key_style));
+            }
+            PromptKind::ConfirmStageAllAndCommit { count, .. } => {
+                spans.push(Span::styled(
+                    clip(
+                        &format!("Stage all {count} files and save a commit? [y/N]"),
+                        hints_width,
+                    ),
+                    key_style,
+                ));
+            }
+            PromptKind::ConfirmPush { target } => {
+                let text = if target.is_new {
+                    format!(
+                        "Push new branch {} to {}? [y/N]",
+                        target.branch, target.remote
+                    )
+                } else {
+                    format!(
+                        "Push {} commit(s) to {}? [y/N]",
+                        target.ahead,
+                        target.label()
+                    )
+                };
+                spans.push(Span::styled(clip(&text, hints_width), key_style));
             }
         }
     } else if let Some(toast) = app.toast.as_ref().filter(|toast| toast.active()) {
@@ -425,12 +493,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
             Style::default().fg(color),
         ));
     } else {
-        let notes = app.review_queue.count();
-        if notes > 0 {
-            spans.extend(review_hint_spans(hints_width, app.ticker, notes, &theme));
-        } else {
-            spans.extend(hint_spans(hints_width, app.ticker, &theme));
-        }
+        spans = workflow_spans(app, hints_width, &theme, area);
     }
 
     let gap = inner.saturating_sub(spans_width(&spans) + help_width);
@@ -438,22 +501,20 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
         spans.push(Span::raw(" ".repeat(gap)));
     }
     spans.push(Span::styled(
-        HELP_HINT,
+        help_text,
         if app.help_open {
             Style::default().fg(theme.accent)
         } else {
             label_style
         },
     ));
-    app.help_box = if inner >= help_width {
+    if help_text == HELP_HINT {
         let left = area
             .x
             .saturating_add(1 + PAD_X)
             .saturating_add((inner - help_width) as u16);
-        Some((left, left.saturating_add(help_width as u16), area.y))
-    } else {
-        None
-    };
+        app.help_box = Some((left, left.saturating_add(help_width as u16), area.y));
+    }
 
     let mut line_spans = vec![
         divider(&theme, false),
@@ -556,6 +617,40 @@ mod tests {
                     allowed.iter().any(|k| k == segment),
                     "cut segment {segment:?} in width={width}: {line:?}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn workflow_pills_fit_gate_widths_without_clipping_words() {
+        for width in [26usize, 32, 42, 60, 140] {
+            let line = workflow_line(width, 12, 3);
+            assert!(line.chars().count() <= width, "width={width}: {line:?}");
+            assert!(line.ends_with(HELP_HINT), "width={width}: {line:?}");
+            let content = line.strip_suffix(HELP_HINT).unwrap_or(&line).trim_end();
+            assert!(
+                content.contains(QUIT.text().as_str()),
+                "width={width}: {line:?}"
+            );
+            assert!(!content.contains('…'), "width={width}: {line:?}");
+            // Whole segments only: no mid-word clipping.
+            for token in ["staged", "commit", "push", "quit"] {
+                if content.contains(token) {
+                    // token is present as part of a full segment, not clipped
+                    assert!(
+                        !content.contains(&format!("{token}…")),
+                        "width={width}: {line:?}"
+                    );
+                }
+            }
+            if width >= 42 {
+                assert!(
+                    content.contains("12 staged · g commit"),
+                    "width={width}: {line:?}"
+                );
+            }
+            if width >= 60 {
+                assert!(content.contains("↑3 · P push"), "width={width}: {line:?}");
             }
         }
     }

@@ -1,5 +1,7 @@
 //! Milestone 2 gate: narrow rendering, pills, hit-map and key bindings.
 
+mod support;
+
 use std::path::PathBuf;
 
 use ratatui::backend::TestBackend;
@@ -131,6 +133,10 @@ fn output(app: &App, scope: Scope, files: Vec<FileChange>, head: Option<&str>) -
         error: None,
         undo_len: 0,
         unreviewed_dirty: false,
+        staged_count: 0,
+        unstaged_count: 0,
+        ahead_count: 0,
+        push_target: None,
     }
 }
 
@@ -186,8 +192,13 @@ fn renders_the_narrow_rail_at_36x24() {
         text.contains("src/auth.ts") || text.contains("auth.ts"),
         "{text}"
     );
-    // Understated scope switcher, no inverted `[Unreviewed]` pill.
-    assert!(text.contains("Unreviewed"), "{text}");
+    // Understated scope switcher (abbreviated beside the lock pill), no
+    // inverted `[Unreviewed]` pill.
+    let row_two = text.lines().nth(1).unwrap_or_default();
+    assert!(
+        row_two.contains("Unreviewed") || row_two.contains("Unrev") || row_two.contains(" U "),
+        "{text}"
+    );
     assert!(!text.contains("[Unreviewed]"), "{text}");
 
     for row in text.lines() {
@@ -244,8 +255,13 @@ fn auto_committed_flips_to_commit_scope_after_a_head_advance() {
     assert_eq!(app.committed.as_deref(), Some("bbbbbbb"));
 
     let text = render(&mut app, 44, 24);
-    // Auto-committed `HEAD` advance: scope switches to `Commit`, no inverted pill.
-    assert!(text.contains("Commit"), "{text}");
+    // Auto-committed `HEAD` advance: scope switches to `Commit` (abbreviated
+    // at this width), no inverted pill.
+    let row_two = text.lines().nth(1).unwrap_or_default();
+    assert!(
+        row_two.contains("Commit") || row_two.contains("Cmt") || row_two.contains(" C "),
+        "{text}"
+    );
     assert!(!text.contains("[Last Commit]"), "{text}");
 }
 
@@ -545,7 +561,11 @@ fn review_comment_workflow_renders_badges_inline_lines_and_clears_with_shift_m()
     // Width sweep including Unicode comment truncation never panics and keeps scope labels intact.
     for width in [26u16, 32, 36, 42, 60, 140] {
         let out = render(&mut app, width, 24);
-        assert!(out.contains("All"), "missing All at {width}: {out}");
+        let row_two = out.lines().nth(1).unwrap_or_default();
+        assert!(
+            row_two.contains("All") || row_two.contains(" A "),
+            "missing All scope at {width}: {out}"
+        );
     }
 
     // Pressing `m` again pre-fills the existing comment; submitting empty deletes it.
@@ -614,26 +634,41 @@ fn help_overlay_opens_closes_and_fits_from_26_to_120_columns() {
         let opened = render(&mut app, width, 24);
         assert!(opened.contains("Navigate & Click"), "width={width}");
         assert!(opened.contains("Review:"), "width={width}");
-        assert!(opened.contains("Turn & Checkpoints:"), "width={width}");
-        assert!(opened.contains("Feedback:"), "width={width}");
+        assert!(opened.contains("Keep all:"), "width={width}");
+        assert!(opened.contains("Turn:"), "width={width}");
+        assert!(opened.contains("Notes to AI:"), "width={width}");
+        assert!(opened.contains("Git:"), "width={width}");
         assert!(opened.contains("Layout:"), "width={width}");
         if width >= 40 {
-            assert!(
-                opened.contains("Review: a accept · x revert · u undo"),
-                "width={width}: {opened}"
-            );
-            assert!(
-                opened.contains("Turn & Checkpoints: Tab · s · R"),
-                "width={width}: {opened}"
-            );
-            assert!(
-                opened.contains("Feedback: m note · S send"),
-                "width={width}: {opened}"
-            );
-            assert!(
-                opened.contains("Layout: [ ] · w · z · q"),
-                "width={width}: {opened}"
-            );
+            for phrase in [
+                "a keep change",
+                "x undo change",
+                "u undo last",
+                "A keep all",
+                "s save checkpoint",
+                "R undo turn",
+                "m note",
+                "S send",
+                "g commit",
+                "P push",
+                "L push lock",
+            ] {
+                assert!(
+                    opened.contains(phrase),
+                    "width={width}: missing {phrase:?}: {opened}"
+                );
+            }
+        }
+        if width >= 120 {
+            for group in [
+                "Review: a keep change · x undo change · u undo last action",
+                "Turn: s save checkpoint · R undo turn",
+                "Notes to AI: m note · S send",
+                "Git: g commit · P push · L push lock",
+                "Layout: [ ] · w · z · q",
+            ] {
+                assert!(opened.contains(group), "width={width}: {opened}");
+            }
         }
         for row in opened.lines() {
             assert_eq!(
@@ -731,4 +766,197 @@ fn clean_tree_and_empty_turn_states_show_actionable_hints() {
         let _ = render(&mut clean, width, 24);
         let _ = render(&mut turn, width, 24);
     }
+}
+
+#[test]
+fn push_lock_pill_is_always_visible_and_clickable() {
+    let fixture = support::repo("ui-lock");
+    let mut app = App::new(fixture.path().to_path_buf(), Options::default());
+
+    for width in [26u16, 32, 42, 60, 140] {
+        app.push_locked = false;
+        let open = render(&mut app, width, 24);
+        let open_row = open.lines().nth(1).unwrap_or_default();
+        app.push_locked = true;
+        let locked = render(&mut app, width, 24);
+        let locked_row = locked.lines().nth(1).unwrap_or_default();
+
+        match width {
+            26 => {
+                assert!(open_row.contains(" ○ L "), "width={width}: {open_row:?}");
+                assert!(
+                    locked_row.contains(" ● L "),
+                    "width={width}: {locked_row:?}"
+                );
+            }
+            32 => {
+                assert!(open_row.contains(" ○ Open "), "width={width}: {open_row:?}");
+                assert!(
+                    locked_row.contains(" ● Locked "),
+                    "width={width}: {locked_row:?}"
+                );
+            }
+            42 => {
+                assert!(
+                    open_row.contains(" ○ Open ") || open_row.contains(" ○ Push: Open "),
+                    "width={width}: {open_row:?}"
+                );
+                assert!(
+                    locked_row.contains(" ● Locked ") || locked_row.contains(" ● Push: Locked "),
+                    "width={width}: {locked_row:?}"
+                );
+            }
+            _ => {
+                assert!(
+                    open_row.contains(" ○ Push: Open "),
+                    "width={width}: {open_row:?}"
+                );
+                assert!(
+                    locked_row.contains(" ● Push: Locked "),
+                    "width={width}: {locked_row:?}"
+                );
+            }
+        }
+    }
+
+    app.push_locked = false;
+    render(&mut app, 60, 24);
+    let (left, _right, row) = app.lock_box.expect("lock pill hit box");
+    let jobs = app.click(left + 1, row);
+    assert!(jobs.is_empty());
+    assert!(app.push_locked);
+    assert_eq!(
+        app.toast.as_ref().map(|toast| toast.text.as_str()),
+        Some("Push locked — AI blocked (P still pushes)")
+    );
+    press(&mut app, KeyCode::Char('L'));
+    assert!(!app.push_locked);
+    assert_eq!(
+        app.toast.as_ref().map(|toast| toast.text.as_str()),
+        Some("Push unlocked")
+    );
+}
+
+#[test]
+fn workflow_pills_appear_at_gate_widths_without_clipping() {
+    let fixture = support::repo("ui-footer");
+    let mut app = App::new(fixture.path().to_path_buf(), Options::default());
+    app.apply_output(output(
+        &app,
+        Scope::Unreviewed,
+        Vec::new(),
+        Some("aaaaaaa1111"),
+    ));
+    app.staged_count = 2;
+    app.ahead_count = 3;
+
+    for width in [26u16, 32, 42, 60, 140] {
+        let text = render(&mut app, width, 24);
+        let footer = text
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or_default();
+        assert_eq!(footer.chars().count(), width as usize, "{footer:?}");
+        assert!(footer.contains('?'), "width={width}: {footer:?}");
+        if width >= 42 {
+            assert!(
+                footer.contains("2 staged · g commit"),
+                "width={width}: {footer:?}"
+            );
+        }
+        if width >= 60 {
+            assert!(footer.contains("↑3 · P push"), "width={width}: {footer:?}");
+        }
+    }
+}
+
+#[test]
+fn commit_prompt_shows_ghost_suggestion_accepts_tab_and_refuses_blank() {
+    let fixture = support::repo("ui-commit");
+    support::write(fixture.path(), "app.rs", "fn main() {}\n");
+    support::git_ok(fixture.path(), &["add", "app.rs"]);
+    let mut app = App::new(fixture.path().to_path_buf(), Options::default());
+
+    press(&mut app, KeyCode::Char('g'));
+    assert!(matches!(
+        app.prompt.as_ref().map(|prompt| &prompt.kind),
+        Some(tinydiff::app::PromptKind::CommitMessage { staged: 1, .. })
+    ));
+    let text = render(&mut app, 60, 24);
+    assert!(text.contains("Commit message (1 files) > "), "{text}");
+    assert!(text.contains("Update app.rs [Tab]"), "{text}");
+
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(
+        app.prompt.as_ref().map(|p| p.input.as_str()),
+        Some("Update app.rs")
+    );
+    assert!(!render(&mut app, 60, 24).contains("[Tab]"));
+
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('g'));
+    press(&mut app, KeyCode::Char('X'));
+    assert_eq!(app.prompt.as_ref().map(|p| p.input.as_str()), Some("X"));
+    assert!(!render(&mut app, 60, 24).contains("[Tab]"));
+
+    press(&mut app, KeyCode::Backspace);
+    press(&mut app, KeyCode::Enter);
+    assert!(app.prompt.is_some(), "blank commit must be refused");
+    assert_eq!(
+        app.toast.as_ref().map(|toast| toast.text.as_str()),
+        Some("Commit message required")
+    );
+}
+
+#[test]
+fn stage_all_confirmation_uses_plain_english_and_suggests_a_message() {
+    let fixture = support::repo("ui-stage-all");
+    support::write(fixture.path(), "README.md", "base\nupdated\n");
+    support::write(fixture.path(), "new.txt", "new\n");
+    let mut app = App::new(fixture.path().to_path_buf(), Options::default());
+
+    press(&mut app, KeyCode::Char('A'));
+    assert!(matches!(
+        app.prompt.as_ref().map(|prompt| &prompt.kind),
+        Some(tinydiff::app::PromptKind::ConfirmStageAllAndCommit { count: 2, .. })
+    ));
+    assert!(render(&mut app, 60, 24).contains("Stage all 2 files and save a commit? [y/N]"));
+
+    let jobs = press(&mut app, KeyCode::Char('y'));
+    assert!(jobs
+        .iter()
+        .any(|job| matches!(job.action, JobAction::StageAll)));
+    assert!(matches!(
+        app.prompt.as_ref().map(|prompt| &prompt.kind),
+        Some(tinydiff::app::PromptKind::CommitMessage { .. })
+    ));
+}
+
+#[test]
+fn push_confirmation_names_upstream_or_new_branch() {
+    let fixture = support::repo("ui-push-prompt");
+    let remote = support::bare_repo("ui-push-remote");
+    let root = fixture.path();
+    support::add_origin(root, remote.path.as_path());
+    support::write(root, "feature.txt", "feature\n");
+    support::commit_all(root, "Add feature");
+
+    let mut app = App::new(root.to_path_buf(), Options::default());
+    press(&mut app, KeyCode::Char('P'));
+    assert!(matches!(
+        app.prompt.as_ref().map(|prompt| &prompt.kind),
+        Some(tinydiff::app::PromptKind::ConfirmPush { .. })
+    ));
+    assert!(render(&mut app, 60, 24).contains("Push new branch main to origin? [y/N]"));
+    press(&mut app, KeyCode::Char('n'));
+
+    support::git_ok(root, &["push", "-q", "-u", "origin", "main"]);
+    support::write(root, "feature.txt", "feature\nmore\n");
+    support::commit_all(root, "Extend feature");
+    let mut app = App::new(root.to_path_buf(), Options::default());
+    press(&mut app, KeyCode::Char('P'));
+    assert!(render(&mut app, 60, 24).contains("Push 1 commit(s) to origin/main? [y/N]"));
+    let jobs = press(&mut app, KeyCode::Char('y'));
+    assert!(jobs.iter().any(|job| matches!(job.action, JobAction::Push)));
 }

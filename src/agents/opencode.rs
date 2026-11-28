@@ -18,7 +18,9 @@ use super::{
 const MARKER: &str = "tinydiff-managed";
 
 const PLUGIN: &str = r#"// tinydiff-managed
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+
+let fallbackDirectory;
 
 // `directory` is the event's location, not OpenCode's own working directory.
 const signal = (event, directory) => {
@@ -51,10 +53,44 @@ const emitTurnStart = (sessionId, directory) => {
   signal("turn-start", directory);
 };
 
+// OpenCode `tool.execute.before`: throw before a locked push is attempted.
+const guardPush = (input, directory) => {
+  try {
+    const tool = input?.tool ?? input?.toolName ?? input?.tool_name ?? "";
+    const args = input?.args ?? input?.parameters ?? input?.input ?? input?.toolInput ?? input?.tool_input ?? {};
+    let command = "";
+    if (typeof args === "string") command = args;
+    else if (args && typeof args === "object") {
+      for (const key of ["command", "cmd", "script"]) {
+        if (typeof args[key] === "string" && args[key].length > 0) {
+          command = args[key];
+          break;
+        }
+      }
+    }
+    if (!command && typeof input?.command === "string") command = input.command;
+    if (!command) return;
+    const result = spawnSync("tinydiff", ["guard", "push", "--agent", "opencode"], {
+      cwd: typeof directory === "string" && directory.length > 0 ? directory : undefined,
+      input: JSON.stringify({ tool: tool, command: command, cwd: directory }),
+      encoding: "utf8",
+      windowsHide: true,
+    });
+    if (result.status === 2) {
+      const reason = (result.stderr || result.stdout || "tinydiff: push blocked").trim();
+      throw new Error(reason);
+    }
+  } catch (error) {
+    if (error && typeof error.message === "string" && error.message.includes("tinydiff")) throw error;
+    // A broken guard must never break the agent.
+  }
+};
+
 export default {
   id: "tinydiff",
   setup(ctx) {
     const fallback = ctx?.location?.directory;
+    fallbackDirectory = fallback;
     // Covers sessions that already existed when the plugin loaded.
     signal("start", fallback);
     if (!ctx?.event?.subscribe) return;
@@ -89,6 +125,13 @@ export default {
         // A closed stream must never break the agent.
       }
     })();
+  },
+  tool: {
+    execute: {
+      before: (input) => {
+        guardPush(input, input?.directory ?? fallbackDirectory);
+      },
+    },
   },
 };
 "#;
