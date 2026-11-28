@@ -137,6 +137,13 @@ fn output(app: &App, scope: Scope, files: Vec<FileChange>, head: Option<&str>) -
         unstaged_count: 0,
         ahead_count: 0,
         push_target: None,
+        open_push_prompt: false,
+        branches: Vec::new(),
+        current_branch: None,
+        unignored_env_paths: Vec::new(),
+        staged_unignored_env_paths: Vec::new(),
+        open_branch_picker: false,
+        prompt_carry_branch: None,
     }
 }
 
@@ -636,7 +643,10 @@ fn help_overlay_opens_closes_and_fits_from_26_to_120_columns() {
         assert!(opened.contains("Review:"), "width={width}");
         assert!(opened.contains("Keep all:"), "width={width}");
         assert!(opened.contains("Turn:"), "width={width}");
-        assert!(opened.contains("Notes to AI:"), "width={width}");
+        assert!(
+            opened.contains("Notes to AI:") || opened.contains("Notes:"),
+            "width={width}"
+        );
         assert!(opened.contains("Git:"), "width={width}");
         assert!(opened.contains("Layout:"), "width={width}");
         if width >= 40 {
@@ -651,7 +661,8 @@ fn help_overlay_opens_closes_and_fits_from_26_to_120_columns() {
                 "S send",
                 "g commit",
                 "P push",
-                "L push lock",
+                "b branch",
+                "L lock",
             ] {
                 assert!(
                     opened.contains(phrase),
@@ -664,7 +675,7 @@ fn help_overlay_opens_closes_and_fits_from_26_to_120_columns() {
                 "Review: a keep change · x undo change · u undo last action",
                 "Turn: s save checkpoint · R undo turn",
                 "Notes to AI: m note · S send",
-                "Git: g commit · P push · L push lock",
+                "Git: g commit · P push · b branch · L lock",
                 "Layout: [ ] · w · z · q",
             ] {
                 assert!(opened.contains(group), "width={width}: {opened}");
