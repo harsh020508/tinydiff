@@ -1,0 +1,261 @@
+//! Threads and message types for the non-blocking rail.
+//!
+//! Three OS threads keep the UI thread free of Git work and filesystem polling:
+//! an input reader, a debounced watcher, and a Git worker that owns the undo
+//! stack. Everything reaches the UI as an [`Event`] over one `mpsc` channel.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread;
+use std::time::Duration;
+
+use ratatui::crossterm::event::{self, Event as TerminalEvent, KeyEvent, MouseEvent};
+use ratatui::DefaultTerminal;
+
+use crate::app::App;
+use crate::git::{FileChange, Repo, Scope};
+use crate::patch::{revert_hunk, stage_hunk, undo_last, UndoStack};
+use crate::ui;
+use crate::watcher::{self, FocusWatch};
+
+/// UI wake-up interval for pulse, flash and toast expiry.
+pub const TICK: Duration = Duration::from_millis(60);
+
+/// Messages delivered to the UI thread.
+pub enum Event {
+    Key(KeyEvent),
+    Mouse(MouseEvent),
+    /// Terminal size changed: re-layout smoothly at every width.
+    Resize(u16, u16),
+    Fs,
+    FocusChanged,
+    /// The paired agent changed its theme (or switched agents): re-resolve.
+    ThemeChanged,
+    Notice(String),
+    Job(Box<JobOutput>),
+}
+
+/// Work sent to the Git worker thread.
+pub struct Job {
+    pub root: PathBuf,
+    pub scope: Scope,
+    pub action: JobAction,
+}
+
+/// A read, or a mutation followed by a read.
+pub enum JobAction {
+    Refresh,
+    Stage {
+        change: Box<FileChange>,
+        hunk: usize,
+    },
+    Revert {
+        change: Box<FileChange>,
+        hunk: usize,
+    },
+    Undo,
+}
+
+/// Result of a refresh or review action, already rescanned for the UI.
+pub struct JobOutput {
+    pub root: PathBuf,
+    pub scope: Scope,
+    pub head: Option<String>,
+    pub changes: Result<Vec<FileChange>, String>,
+    pub message: Option<String>,
+    pub error: Option<String>,
+    pub undo_len: usize,
+    pub unreviewed_dirty: bool,
+}
+
+/// Run the rail until `q`/`Ctrl+C`.
+pub fn run(app: &mut App, terminal: &mut DefaultTerminal) -> io::Result<()> {
+    let (events, receiver) = mpsc::channel::<Event>();
+    spawn_input(events.clone());
+    let jobs = spawn_worker(events.clone());
+    // A rail launched by the second of two quick hooks should open the repo
+    // that is focused now, not the one whose split happened first.
+    if app.follow {
+        for job in app.poll_focus() {
+            let _ = jobs.send(job);
+        }
+    }
+    let focus = app.session.as_ref().map(|session| FocusWatch {
+        dir: session.paths.focus_dir(),
+        file_name: format!("{}.json", session.window_key),
+    });
+    let watch = watcher::spawn(app.root.clone(), focus, events.clone());
+
+    // Universal automatic theme engine: resolve from the paired agent and
+    // watch every parent directory that can influence it.
+    app.refresh_theme();
+    let theme_watch = watcher::spawn_theme_watch(app.theme_watch_dirs(), events);
+
+    for job in app.request_initial_refresh() {
+        let _ = jobs.send(job);
+    }
+
+    let mut redraw = true;
+    loop {
+        if redraw {
+            terminal.draw(|frame| ui::draw(frame, app))?;
+        }
+        if app.should_quit() {
+            break;
+        }
+        redraw = match receiver.recv_timeout(TICK) {
+            Ok(event) => {
+                let previous_root = app.root.clone();
+                let previous_agent = app.agent.clone();
+                let theme_event = matches!(event, Event::ThemeChanged);
+                for job in app.handle(event) {
+                    let _ = jobs.send(job);
+                }
+                let root_changed = app.root != previous_root;
+                if root_changed {
+                    watch.retarget(app.root.clone());
+                }
+                // Re-resolve + retarget the theme watcher whenever the paired
+                // agent or repo switches, or the agent rewrote its theme.
+                if root_changed || app.agent != previous_agent || theme_event {
+                    if !theme_event {
+                        app.refresh_theme();
+                    }
+                    theme_watch.retarget(app.theme_watch_dirs());
+                }
+                true
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                for job in app.tick() {
+                    let _ = jobs.send(job);
+                }
+                app.take_redraw()
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+    }
+    Ok(())
+}
+
+fn spawn_input(events: Sender<Event>) {
+    thread::spawn(move || loop {
+        match event::read() {
+            Ok(TerminalEvent::Key(key)) => {
+                if events.send(Event::Key(key)).is_err() {
+                    break;
+                }
+            }
+            Ok(TerminalEvent::Mouse(mouse)) => {
+                if events.send(Event::Mouse(mouse)).is_err() {
+                    break;
+                }
+            }
+            Ok(TerminalEvent::Resize(cols, rows)) => {
+                if events.send(Event::Resize(cols, rows)).is_err() {
+                    break;
+                }
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    });
+}
+
+fn spawn_worker(events: Sender<Event>) -> Sender<Job> {
+    let (jobs, queue) = mpsc::channel::<Job>();
+    thread::spawn(move || worker_loop(&queue, &events));
+    jobs
+}
+
+fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>) {
+    let mut cached: Option<(PathBuf, Repo)> = None;
+    let mut undo = UndoStack::new();
+
+    while let Ok(job) = queue.recv() {
+        let repository = match open_repo(&mut cached, &job.root) {
+            Ok(repo) => repo,
+            Err(error) => {
+                let output = JobOutput {
+                    root: job.root,
+                    scope: job.scope,
+                    head: None,
+                    changes: Err(error.clone()),
+                    message: None,
+                    error: Some(error),
+                    undo_len: undo.len(),
+                    unreviewed_dirty: false,
+                };
+                if events.send(Event::Job(Box::new(output))).is_err() {
+                    break;
+                }
+                continue;
+            }
+        };
+
+        let mut message = None;
+        let mut error = None;
+        match &job.action {
+            JobAction::Refresh => {}
+            JobAction::Stage { change, hunk } => match stage_hunk(&repository, change, *hunk) {
+                Ok(applied) => {
+                    message = Some(format!(
+                        "staged hunk {} · {}",
+                        applied.hunk_index + 1,
+                        applied.path
+                    ));
+                }
+                Err(err) => error = Some(err.to_string()),
+            },
+            JobAction::Revert { change, hunk } => {
+                match revert_hunk(&repository, change, *hunk, &mut undo) {
+                    Ok(applied) => {
+                        message = Some(format!(
+                            "reverted hunk {} · {} (u to undo)",
+                            applied.hunk_index + 1,
+                            applied.path
+                        ));
+                    }
+                    Err(err) => error = Some(err.to_string()),
+                }
+            }
+            JobAction::Undo => match undo_last(&repository, &mut undo) {
+                Ok(Some(action)) => message = Some(format!("restored {}", action.path)),
+                Ok(None) => message = Some("nothing to undo".to_string()),
+                Err(err) => error = Some(err.to_string()),
+            },
+        }
+
+        let changes = repository.changes(job.scope).map_err(|err| err.to_string());
+        let unreviewed_dirty = job.scope == Scope::LastCommit
+            && repository
+                .changes(Scope::Unreviewed)
+                .map(|files| !files.is_empty())
+                .unwrap_or(false);
+        let head = repository.head_oid().ok().flatten();
+        let output = JobOutput {
+            root: job.root,
+            scope: job.scope,
+            head,
+            changes,
+            message,
+            error,
+            undo_len: undo.len(),
+            unreviewed_dirty,
+        };
+        if events.send(Event::Job(Box::new(output))).is_err() {
+            break;
+        }
+    }
+}
+
+fn open_repo(cached: &mut Option<(PathBuf, Repo)>, root: &Path) -> Result<Repo, String> {
+    if let Some((cached_root, repo)) = cached {
+        if cached_root == root {
+            return Ok(repo.clone());
+        }
+    }
+    let repo = Repo::open(root).map_err(|err| err.to_string())?;
+    *cached = Some((root.to_path_buf(), repo.clone()));
+    Ok(repo)
+}

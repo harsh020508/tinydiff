@@ -1,0 +1,448 @@
+//! Milestone 2 gate: narrow rendering, pills, hit-map and key bindings.
+
+use std::path::PathBuf;
+
+use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::Terminal;
+
+use tinydiff::app::{App, Options, Row};
+use tinydiff::event::{Event, JobAction, JobOutput};
+use tinydiff::git::{DiffLine, FileChange, FileStatus, Hunk, LineKind, Scope};
+use tinydiff::session::{Focus, Session, SessionPaths};
+
+fn diff_line(
+    kind: LineKind,
+    old_lineno: Option<u32>,
+    new_lineno: Option<u32>,
+    content: &str,
+) -> DiffLine {
+    DiffLine {
+        kind,
+        old_lineno,
+        new_lineno,
+        content: content.to_string(),
+        no_newline: false,
+    }
+}
+
+fn hunk(old_start: u32, old_len: u32, new_start: u32, new_len: u32, lines: Vec<DiffLine>) -> Hunk {
+    Hunk {
+        old_start,
+        old_len,
+        new_start,
+        new_len,
+        section: "fn handler()".to_string(),
+        lines,
+    }
+}
+
+fn header(path: &str) -> Vec<String> {
+    vec![
+        format!("diff --git a/{path} b/{path}"),
+        "index 1111111..2222222 100644".to_string(),
+        format!("--- a/{path}"),
+        format!("+++ b/{path}"),
+    ]
+}
+
+fn auth_file() -> FileChange {
+    FileChange {
+        path: "src/auth.ts".to_string(),
+        old_path: Some("src/auth.ts".to_string()),
+        status: FileStatus::Modified,
+        header: header("src/auth.ts"),
+        hunks: vec![hunk(
+            40,
+            3,
+            40,
+            3,
+            vec![
+                diff_line(LineKind::Context, Some(40), Some(40), "const ttl = 3600;"),
+                diff_line(
+                    LineKind::Remove,
+                    Some(41),
+                    None,
+                    "if (!session) return 401;",
+                ),
+                diff_line(LineKind::Add, None, Some(41), "if (!session) return 200;"),
+                diff_line(LineKind::Context, Some(42), Some(42), "return next();"),
+            ],
+        )],
+        note: None,
+    }
+}
+
+fn route_file() -> FileChange {
+    FileChange {
+        path: "src/api/route.ts".to_string(),
+        old_path: Some("src/api/route.ts".to_string()),
+        status: FileStatus::Modified,
+        header: header("src/api/route.ts"),
+        hunks: vec![hunk(
+            1,
+            1,
+            1,
+            2,
+            vec![
+                diff_line(
+                    LineKind::Context,
+                    Some(1),
+                    Some(1),
+                    "export const GET = () => {",
+                ),
+                diff_line(
+                    LineKind::Add,
+                    None,
+                    Some(2),
+                    "  return Response.json({ ok: true });",
+                ),
+            ],
+        )],
+        note: None,
+    }
+}
+
+fn long_line_file() -> FileChange {
+    let content = "const payload = '".to_string() + &"x".repeat(160) + "';";
+    FileChange {
+        path: "src/long.ts".to_string(),
+        old_path: Some("src/long.ts".to_string()),
+        status: FileStatus::Modified,
+        header: header("src/long.ts"),
+        hunks: vec![hunk(
+            1,
+            0,
+            1,
+            1,
+            vec![diff_line(LineKind::Add, None, Some(1), &content)],
+        )],
+        note: None,
+    }
+}
+
+fn output(app: &App, scope: Scope, files: Vec<FileChange>, head: Option<&str>) -> JobOutput {
+    JobOutput {
+        root: app.root.clone(),
+        scope,
+        head: head.map(str::to_string),
+        changes: Ok(files),
+        message: None,
+        error: None,
+        undo_len: 0,
+        unreviewed_dirty: false,
+    }
+}
+
+/// Everything above the key-hint footer. The hint line is deliberately never
+/// clipped, so it must not be counted as diff content.
+fn diff_only(text: &str) -> String {
+    text.lines()
+        .take_while(|row| !row.contains("q quit"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn app_with(files: Vec<FileChange>) -> App {
+    let mut app = App::new(PathBuf::from("/tmp/demo"), Options::default());
+    app.apply_output(output(&app, Scope::Unreviewed, files, Some("aaaaaaa1111")));
+    app
+}
+
+fn render(app: &mut App, width: u16, height: u16) -> String {
+    let backend = TestBackend::new(width, height);
+    let mut terminal = Terminal::new(backend).expect("test terminal");
+    terminal
+        .draw(|frame| tinydiff::ui::draw(frame, app))
+        .expect("draw rail");
+    let buffer = terminal.backend().buffer();
+    let mut text = String::new();
+    for y in 0..height {
+        for x in 0..width {
+            text.push_str(buffer[(x, y)].symbol());
+        }
+        text.push('\n');
+    }
+    text
+}
+
+fn press(app: &mut App, code: KeyCode) -> Vec<tinydiff::event::Job> {
+    app.handle(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)))
+}
+
+#[test]
+fn renders_the_narrow_rail_at_36x24() {
+    let mut app = app_with(vec![auth_file(), route_file()]);
+    let text = render(&mut app, 36, 24);
+
+    // Quiet header: repo name, no version, no loud `[LIVE]`.
+    assert!(text.contains("demo"), "{text}");
+    assert!(!text.contains("[LIVE]"), "{text}");
+    assert!(
+        !text.contains(concat!("v", env!("CARGO_PKG_VERSION"))),
+        "{text}"
+    );
+    assert!(
+        text.contains("src/auth.ts") || text.contains("auth.ts"),
+        "{text}"
+    );
+    // Understated scope switcher, no inverted `[Unreviewed]` pill.
+    assert!(text.contains("Unreviewed"), "{text}");
+    assert!(!text.contains("[Unreviewed]"), "{text}");
+
+    for row in text.lines() {
+        let row = row.trim_end();
+        assert!(
+            row.is_empty() || row.starts_with('│') || row.starts_with('─'),
+            "row lost the hairline divider: {row:?}"
+        );
+    }
+}
+
+#[test]
+fn renders_cleanly_at_44x30_with_long_lines_clipped() {
+    let mut app = app_with(vec![long_line_file()]);
+    let text = render(&mut app, 44, 30);
+
+    // The rail never widens for a long line: it clips the overflow. The hint
+    // line no longer contributes an ellipsis, it drops whole hints instead.
+    assert!(
+        diff_only(&text).matches('x').count() < 160,
+        "long line should be clipped: {text}"
+    );
+    for row in text.lines() {
+        assert_eq!(row.chars().count(), 44);
+    }
+}
+
+#[test]
+fn never_panics_at_tight_sizes() {
+    let mut app = app_with(vec![auth_file(), route_file()]);
+    for (width, height) in [(20, 5), (34, 10), (36, 24), (44, 30), (48, 40)] {
+        let text = render(&mut app, width, height);
+        assert!(!text.is_empty());
+    }
+}
+
+#[test]
+fn auto_committed_flips_to_commit_scope_after_a_head_advance() {
+    let mut app = App::new(PathBuf::from("/tmp/demo"), Options::default());
+    app.apply_output(output(
+        &app,
+        Scope::Unreviewed,
+        vec![auth_file()],
+        Some("aaaaaaa1111"),
+    ));
+    app.apply_output(output(
+        &app,
+        Scope::Unreviewed,
+        Vec::new(),
+        Some("bbbbbbb2222"),
+    ));
+
+    assert_eq!(app.scope, Scope::LastCommit);
+    assert_eq!(app.committed.as_deref(), Some("bbbbbbb"));
+
+    let text = render(&mut app, 44, 24);
+    // Auto-committed `HEAD` advance: scope switches to `Commit`, no inverted pill.
+    assert!(text.contains("Commit"), "{text}");
+    assert!(!text.contains("[Last Commit]"), "{text}");
+}
+
+#[test]
+fn mouse_hit_map_selects_and_toggles_folds() {
+    let mut app = app_with(vec![auth_file(), route_file()]);
+    render(&mut app, 40, 20);
+
+    assert!(!app.hit_map.is_empty());
+    let expanded_rows = app.rows.len();
+    let (top, _, index) = app.hit_map[0];
+    assert_eq!(index, 0);
+
+    let _ = app.click(1, top);
+    assert_eq!(app.selected, 0);
+    assert!(app.rows.len() < expanded_rows, "click should fold the file");
+
+    // Clicking the header again expands it; redraw so the hit map matches.
+    let _ = app.click(1, top);
+    let _ = render(&mut app, 40, 20);
+
+    let line_y = app
+        .hit_map
+        .iter()
+        .find(|(_, _, index)| matches!(app.rows[*index], Row::Line { .. }))
+        .map(|(top, _, _)| *top)
+        .expect("a hunk line is visible");
+    let _ = app.click(1, line_y);
+    assert!(matches!(app.selected_row(), Some(Row::Line { .. })));
+}
+
+#[test]
+fn keyboard_navigation_folds_reverts_and_cycles_scopes() {
+    let mut app = app_with(vec![auth_file(), route_file()]);
+
+    press(&mut app, KeyCode::Down);
+    assert!(matches!(app.selected_row(), Some(Row::Line { .. })));
+
+    press(&mut app, KeyCode::Up);
+    let expanded_rows = app.rows.len();
+    press(&mut app, KeyCode::Enter);
+    assert!(app.rows.len() < expanded_rows);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.rows.len(), expanded_rows);
+
+    let jobs = press(&mut app, KeyCode::Char('a'));
+    assert!(matches!(
+        jobs.first().map(|job| &job.action),
+        Some(JobAction::Stage { .. })
+    ));
+
+    press(&mut app, KeyCode::Char('x'));
+    assert!(app.prompt.is_some());
+    let jobs = press(&mut app, KeyCode::Char('n'));
+    assert!(app.prompt.is_none());
+    assert!(jobs.is_empty());
+
+    press(&mut app, KeyCode::Char('x'));
+    let jobs = press(&mut app, KeyCode::Char('y'));
+    assert!(app.prompt.is_none());
+    assert!(matches!(
+        jobs.first().map(|job| &job.action),
+        Some(JobAction::Revert { .. })
+    ));
+
+    let _ = press(&mut app, KeyCode::Tab);
+    assert_eq!(app.scope, Scope::All);
+    let _ = press(&mut app, KeyCode::Tab);
+    assert_eq!(app.scope, Scope::LastCommit);
+    let _ = press(&mut app, KeyCode::Tab);
+    assert_eq!(app.scope, Scope::Unreviewed);
+}
+
+#[test]
+fn folded_ticker_renders_two_lines() {
+    let mut app = app_with(vec![auth_file()]);
+    let _ = press(&mut app, KeyCode::Char('z'));
+    let text = render(&mut app, 36, 24);
+
+    assert!(text.contains("demo"));
+    assert!(text.contains("z expand"));
+    let drawn: Vec<&str> = text.lines().filter(|row| !row.trim().is_empty()).collect();
+    assert_eq!(drawn.len(), 2, "{text}");
+}
+
+#[test]
+fn note_prompt_opens_and_cancels_without_copying() {
+    let mut app = app_with(vec![auth_file()]);
+    let _ = press(&mut app, KeyCode::Char('C'));
+    assert!(app.prompt.is_some());
+    let _ = press(&mut app, KeyCode::Char('h'));
+    let _ = press(&mut app, KeyCode::Char('i'));
+    assert_eq!(
+        app.prompt.as_ref().map(|prompt| prompt.input.as_str()),
+        Some("hi")
+    );
+    let _ = press(&mut app, KeyCode::Esc);
+    assert!(app.prompt.is_none());
+
+    let text = render(&mut app, 36, 24);
+    assert!(!text.contains("Note:"));
+}
+
+#[test]
+fn follow_mode_renders_mru_tabs_and_click_switches_repos() {
+    let base = std::env::temp_dir().join(format!("tinydiff-ui-follow-{}", std::process::id()));
+    let session = Session::new(SessionPaths::with_base(&base), "default");
+    let mut app = App::new(
+        PathBuf::from("/tmp/alpha"),
+        Options {
+            follow: true,
+            session: Some(session),
+            ..Options::default()
+        },
+    );
+    let jobs = app.apply_focus(Focus {
+        repo_root: "/tmp/beta".to_string(),
+        agent: "opencode".to_string(),
+        session_id: None,
+        window_key: "default".to_string(),
+        updated_at: 0,
+    });
+    assert_eq!(jobs.len(), 1);
+
+    let text = render(&mut app, 44, 24);
+    assert!(text.contains("alpha"), "{text}");
+    assert!(text.contains("beta · opencode"), "{text}");
+    assert_eq!(app.tab_boxes.len(), 2);
+
+    let (left, right, row, index) = app.tab_boxes[1];
+    assert_eq!(index, 1);
+    assert!(right > left);
+    let _ = app.click(left + 1, row);
+    assert_eq!(app.root, PathBuf::from("/tmp/alpha"));
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn single_repo_follow_mode_shows_the_agent_badge() {
+    let base = std::env::temp_dir().join(format!("tinydiff-ui-agent-{}", std::process::id()));
+    let session = Session::new(SessionPaths::with_base(&base), "default");
+    let mut app = App::new(
+        PathBuf::from("/tmp/alpha"),
+        Options {
+            follow: true,
+            session: Some(session),
+            ..Options::default()
+        },
+    );
+
+    // focus.json points at the repo already on screen, so no second tab appears.
+    let jobs = app.apply_focus(Focus {
+        repo_root: "/tmp/alpha".to_string(),
+        agent: "opencode".to_string(),
+        session_id: None,
+        window_key: "default".to_string(),
+        updated_at: 0,
+    });
+    assert!(jobs.is_empty());
+    assert_eq!(app.tabs.len(), 1);
+
+    let text = render(&mut app, 44, 24);
+    assert!(text.contains("alpha · opencode"), "{text}");
+
+    // A shell hook fires on every cd; it must not take over the badge.
+    let _ = app.apply_focus(Focus {
+        repo_root: "/tmp/alpha".to_string(),
+        agent: "shell".to_string(),
+        session_id: None,
+        window_key: "default".to_string(),
+        updated_at: 1,
+    });
+    let text = render(&mut app, 44, 24);
+    assert!(text.contains("alpha"), "{text}");
+    assert!(!text.contains("(shell)"), "{text}");
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn ticker_and_wrap_toggles_are_stable() {
+    let mut app = app_with(vec![long_line_file()]);
+    let _ = press(&mut app, KeyCode::Char('w'));
+    let wrapped = render(&mut app, 36, 24);
+    assert_eq!(
+        diff_only(&wrapped).matches('x').count(),
+        160,
+        "wrap mode must show every character: {wrapped}"
+    );
+
+    let _ = press(&mut app, KeyCode::Char('w'));
+    let clipped = render(&mut app, 36, 24);
+    assert!(
+        diff_only(&clipped).matches('x').count() < 160,
+        "clip mode must hide the overflow: {clipped}"
+    );
+    let _ = press(&mut app, KeyCode::Right);
+    assert_eq!(app.pan, 4);
+    let _ = press(&mut app, KeyCode::Left);
+    assert_eq!(app.pan, 0);
+}

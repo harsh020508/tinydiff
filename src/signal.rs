@@ -1,0 +1,350 @@
+//! `tinydiff signal`: the hot path every agent hook calls.
+//!
+//! No Git subprocess, no terminal work and exactly one stdout payload: the
+//! adapter's [`StdoutProtocol`]. Repo discovery is a pure filesystem walk, so
+//! the process stays in the single-digit millisecond range.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use crate::agents::{self, SignalContext, SignalEvent, StdoutProtocol};
+use crate::launcher;
+use crate::session::{
+    detect_window_key, dismissal_active, now_secs, rail_alive, read_focus, read_lock, write_focus,
+    write_lock, EnvSnapshot, Focus, Session, SessionPaths,
+};
+
+/// One hook invocation, fully injectable for tests.
+#[derive(Clone, Debug)]
+pub struct SignalRequest {
+    pub agent: String,
+    pub event: SignalEvent,
+    pub cwd: PathBuf,
+    pub stdin: String,
+    pub dry_run: bool,
+    /// `false` models `TINYDIFF_AUTO=0`.
+    pub auto: bool,
+    pub env: EnvSnapshot,
+}
+
+impl SignalRequest {
+    pub fn from_env(agent: String, event: SignalEvent, stdin: String) -> Self {
+        SignalRequest {
+            agent,
+            event,
+            cwd: std::env::current_dir().unwrap_or_default(),
+            stdin,
+            dry_run: false,
+            auto: true,
+            env: EnvSnapshot::from_process(),
+        }
+    }
+}
+
+/// What the signal decided to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignalAction {
+    Disabled,
+    NotARepo,
+    Dismissed,
+    Ended,
+    RailAlive,
+    Launched,
+    NoTerminal,
+    DryRun,
+    Failed,
+}
+
+impl SignalAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SignalAction::Disabled => "auto-open disabled",
+            SignalAction::NotARepo => "not a repository",
+            SignalAction::Dismissed => "dismissed in this window",
+            SignalAction::Ended => "session ended",
+            SignalAction::RailAlive => "rail already running",
+            SignalAction::Launched => "rail launched",
+            SignalAction::NoTerminal => "terminal has no split API",
+            SignalAction::DryRun => "dry run",
+            SignalAction::Failed => "failed",
+        }
+    }
+}
+
+pub struct SignalOutcome {
+    pub protocol: StdoutProtocol,
+    pub action: SignalAction,
+    pub repo: Option<PathBuf>,
+    pub elapsed: Duration,
+    pub error: Option<String>,
+}
+
+impl SignalOutcome {
+    /// Exact bytes to write to stdout, and nothing else.
+    pub fn stdout(&self) -> &'static str {
+        self.protocol.bytes()
+    }
+}
+
+fn outcome(
+    protocol: StdoutProtocol,
+    action: SignalAction,
+    repo: Option<PathBuf>,
+    started: Instant,
+    error: Option<String>,
+) -> SignalOutcome {
+    SignalOutcome {
+        protocol,
+        action,
+        repo,
+        elapsed: started.elapsed(),
+        error,
+    }
+}
+
+/// Walk up from `start` looking for a `.git` entry, without spawning Git.
+pub fn find_git_root(start: &Path) -> Option<PathBuf> {
+    let mut current = if start.is_absolute() {
+        start.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(start)
+    };
+    loop {
+        if current.join(".git").exists() {
+            return Some(current);
+        }
+        if !current.pop() {
+            return None;
+        }
+    }
+}
+
+/// Run one signal. Never panics and never writes anything but the protocol.
+pub fn execute(request: &SignalRequest) -> SignalOutcome {
+    let started = Instant::now();
+    let protocol = agents::protocol_for(&request.agent);
+    if !request.auto || request.env.auto_disabled() {
+        return outcome(protocol, SignalAction::Disabled, None, started, None);
+    }
+
+    let context: SignalContext = agents::by_id(&request.agent)
+        .map(|adapter| adapter.parse_signal(&request.stdin, &request.cwd))
+        .unwrap_or_else(|| {
+            agents::parse_common_signal(&request.agent, &request.stdin, &request.cwd)
+        });
+    let repo = find_git_root(&context.cwd);
+
+    if request.dry_run {
+        return outcome(protocol, SignalAction::DryRun, repo, started, None);
+    }
+    let Some(repo) = repo else {
+        return outcome(protocol, SignalAction::NotARepo, None, started, None);
+    };
+    if request.event.is_end() {
+        return outcome(protocol, SignalAction::Ended, Some(repo), started, None);
+    }
+
+    let session = Session::new(
+        SessionPaths::from_env(&request.env),
+        detect_window_key(&request.env),
+    );
+    let root = repo.to_string_lossy().into_owned();
+    if dismissal_active(&session, &root) {
+        return outcome(protocol, SignalAction::Dismissed, Some(repo), started, None);
+    }
+
+    let focus = Focus {
+        repo_root: root.clone(),
+        agent: request.agent.clone(),
+        session_id: context.session_id.clone(),
+        window_key: session.window_key.clone(),
+        updated_at: now_secs(),
+    };
+    let unchanged = read_focus(&session).is_some_and(|current| {
+        current.repo_root == focus.repo_root
+            && current.agent == focus.agent
+            && current.session_id == focus.session_id
+    });
+    if !unchanged {
+        if let Err(error) = write_focus(&session, &focus) {
+            return outcome(
+                protocol,
+                SignalAction::Failed,
+                Some(repo),
+                started,
+                Some(format!("cannot write focus state: {error}")),
+            );
+        }
+    }
+
+    if rail_alive(&session) {
+        return outcome(protocol, SignalAction::RailAlive, Some(repo), started, None);
+    }
+
+    let launched = launcher::launch(&request.env, &repo, &session.window_key);
+    if launched.spawned {
+        // Grace window so a second hook in the same burst does not split again
+        // before the rail registers its own PID.
+        let mut lock = read_lock(&session).unwrap_or_default();
+        lock.launched_at = Some(now_secs());
+        if let Err(error) = write_lock(&session, &lock) {
+            return outcome(
+                protocol,
+                SignalAction::Failed,
+                Some(repo),
+                started,
+                Some(format!("cannot write lock state: {error}")),
+            );
+        }
+        return outcome(protocol, SignalAction::Launched, Some(repo), started, None);
+    }
+    if let Some(error) = launched.error {
+        return outcome(
+            protocol,
+            SignalAction::Failed,
+            Some(repo),
+            started,
+            Some(error),
+        );
+    }
+    outcome(
+        protocol,
+        SignalAction::NoTerminal,
+        Some(repo),
+        started,
+        None,
+    )
+}
+
+/// Convenience for shell hooks: read stdin only when it is a pipe.
+pub fn read_stdin(reader: &mut impl io::Read) -> String {
+    let mut text = String::new();
+    let _ = reader.read_to_string(&mut text);
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session;
+    use std::fs;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+    fn temp_home(label: &str) -> PathBuf {
+        let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let home = std::env::temp_dir().join(format!(
+            "tinydiff-signal-{label}-{}-{unique}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).expect("temp home");
+        home
+    }
+
+    fn repo(home: &Path) -> PathBuf {
+        let root = home.join("app");
+        fs::create_dir_all(root.join(".git")).expect("git dir");
+        fs::create_dir_all(root.join("src/nested")).expect("nested");
+        root
+    }
+
+    fn request(agent: &str, home: &Path, cwd: &Path, dry_run: bool) -> SignalRequest {
+        SignalRequest {
+            agent: agent.to_string(),
+            event: SignalEvent::Start,
+            cwd: cwd.to_path_buf(),
+            stdin: String::new(),
+            dry_run,
+            auto: true,
+            env: EnvSnapshot::from_pairs(&[("HOME", &home.to_string_lossy())]),
+        }
+    }
+
+    fn session(home: &Path) -> Session {
+        Session::new(
+            SessionPaths::from_env(&EnvSnapshot::from_pairs(&[(
+                "HOME",
+                &home.to_string_lossy(),
+            )])),
+            "default",
+        )
+    }
+
+    #[test]
+    fn git_discovery_is_a_pure_filesystem_walk() {
+        let home = temp_home("walk");
+        let root = repo(&home);
+        assert_eq!(find_git_root(&root.join("src/nested")), Some(root.clone()));
+        assert_eq!(find_git_root(&home), None);
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn dry_run_emits_the_protocol_without_touching_state() {
+        let home = temp_home("dry");
+        let root = repo(&home);
+        let request = request("gemini", &home, &root, true);
+        let result = execute(&request);
+        assert_eq!(result.action, SignalAction::DryRun);
+        assert_eq!(result.stdout(), "{}\n");
+        assert_eq!(result.protocol, StdoutProtocol::EmptyJson);
+        assert!(!session(&home).paths.base().exists());
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn instrumentation_switch_disables_auto_open() {
+        let home = temp_home("disabled");
+        let root = repo(&home);
+        let mut request = request("claude", &home, &root, false);
+        request.auto = false;
+        let result = execute(&request);
+        assert_eq!(result.action, SignalAction::Disabled);
+        assert_eq!(result.stdout(), "");
+        assert!(!session(&home).paths.base().exists());
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn dismissed_repositories_stay_quiet() {
+        let home = temp_home("dismissed");
+        let root = repo(&home);
+        let session = session(&home);
+        session::record_dismissal(&session, &root.to_string_lossy()).expect("dismiss");
+        let result = execute(&request("cursor", &home, &root, false));
+        assert_eq!(result.action, SignalAction::Dismissed);
+        assert_eq!(result.stdout(), "{}\n");
+        assert!(read_focus(&session).is_none());
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_live_rail_receives_focus_instead_of_a_second_split() {
+        let home = temp_home("alive");
+        let root = repo(&home);
+        let session = session(&home);
+        session::register_rail(&session, "/tmp/other").expect("register");
+        let result = execute(&request("codex", &home, &root, false));
+        assert_eq!(result.action, SignalAction::RailAlive);
+        let focus = read_focus(&session).expect("focus written");
+        assert_eq!(focus.repo_root, root.to_string_lossy());
+        assert_eq!(focus.agent, "codex");
+        let _ = fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn the_fast_path_stays_within_the_doctor_budget() {
+        let home = temp_home("latency");
+        let root = repo(&home);
+        let result = execute(&request("opencode", &home, &root, true));
+        assert!(
+            result.elapsed < std::time::Duration::from_millis(10),
+            "signal took {:?}",
+            result.elapsed
+        );
+        let _ = fs::remove_dir_all(home);
+    }
+}

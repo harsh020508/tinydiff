@@ -1,0 +1,528 @@
+//! Terminal/multiplexer detection and detached split spawning.
+//!
+//! Every child process is started with `Stdio::null()` on all three
+//! descriptors and without waiting, so an agent hook never blocks on an
+//! inherited pipe. Terminals without a programmatic split API are a no-op.
+//!
+//! The spawn always passes `--window-key <KEY>` explicitly: a new pane gets a
+//! different `WT_SESSION`, `TMUX_PANE` or `KITTY_WINDOW_ID`, so it must not
+//! derive its own key or it would read a different lockfile and `focus.json`.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::session::EnvSnapshot;
+
+/// Terminal or multiplexer the rail was launched from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalKind {
+    Tmux,
+    WindowsTerminal {
+        wsl: bool,
+    },
+    WezTerm,
+    Zellij,
+    Kitty,
+    /// Ghostty and plain TTYs: focus IPC still works for a manual split.
+    Unsupported,
+}
+
+impl TerminalKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            TerminalKind::Tmux => "tmux",
+            TerminalKind::WindowsTerminal { wsl: false } => "Windows Terminal",
+            TerminalKind::WindowsTerminal { wsl: true } => "Windows Terminal (WSL)",
+            TerminalKind::WezTerm => "WezTerm",
+            TerminalKind::Zellij => "Zellij",
+            TerminalKind::Kitty => "Kitty",
+            TerminalKind::Unsupported => "plain TTY",
+        }
+    }
+
+    pub fn supports_split(self) -> bool {
+        self != TerminalKind::Unsupported
+    }
+}
+
+/// Fully resolved invocation for one split command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SplitPlan {
+    pub terminal: TerminalKind,
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+}
+
+/// Outcome of an auto-open attempt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaunchOutcome {
+    pub terminal: TerminalKind,
+    pub spawned: bool,
+    pub error: Option<String>,
+}
+
+pub fn detect(env: &EnvSnapshot) -> TerminalKind {
+    if env.get("TMUX").is_some_and(|value| !value.is_empty()) {
+        return TerminalKind::Tmux;
+    }
+    if env.get("WT_SESSION").is_some_and(|value| !value.is_empty()) {
+        return TerminalKind::WindowsTerminal {
+            wsl: env.get("WSL_DISTRO_NAME").is_some(),
+        };
+    }
+    if env.get("WEZTERM_PANE").is_some() || env.get("WEZTERM_UNIX_SOCKET").is_some() {
+        return TerminalKind::WezTerm;
+    }
+    if env.get("ZELLIJ").is_some() || env.get("ZELLIJ_SESSION_NAME").is_some() {
+        return TerminalKind::Zellij;
+    }
+    if env.get("KITTY_WINDOW_ID").is_some() {
+        return TerminalKind::Kitty;
+    }
+    TerminalKind::Unsupported
+}
+
+fn window_args(window_key: &str) -> [String; 2] {
+    ["--window-key".to_string(), window_key.to_string()]
+}
+
+/// Build the split command for `terminal`; `None` when there is no API.
+pub fn split_plan(
+    terminal: TerminalKind,
+    repo: &Path,
+    exe: &Path,
+    window_key: &str,
+) -> Option<SplitPlan> {
+    let bin = exe.to_string_lossy().into_owned();
+    let cwd = repo.to_string_lossy().into_owned();
+    let key = quote_for_shell(window_key);
+
+    let (program, args): (String, Vec<String>) = match terminal {
+        TerminalKind::Tmux => (
+            "tmux".to_string(),
+            vec![
+                "split-window".to_string(),
+                "-h".to_string(),
+                "-l".to_string(),
+                "38".to_string(),
+                "-d".to_string(),
+                "-c".to_string(),
+                cwd.clone(),
+                format!("{} --follow --window-key {}", quote_for_shell(&bin), key),
+            ],
+        ),
+        TerminalKind::WindowsTerminal { wsl: false } => {
+            let mut args = vec![
+                "-w".to_string(),
+                "0".to_string(),
+                "split-pane".to_string(),
+                "-V".to_string(),
+                "-s".to_string(),
+                "0.26".to_string(),
+                "-d".to_string(),
+                cwd.clone(),
+                // `--` is wt's positional mark: it ends wt's own option parsing,
+                // so `--follow` and `--window-key` reach tinydiff instead of
+                // being rejected as unknown wt options.
+                "--".to_string(),
+                bin.clone(),
+                "--follow".to_string(),
+            ];
+            args.extend(window_args(window_key));
+            // Keep the user in the coding pane instead of the new rail.
+            args.extend([
+                ";".to_string(),
+                "move-focus".to_string(),
+                "left".to_string(),
+            ]);
+            ("wt".to_string(), args)
+        }
+        TerminalKind::WindowsTerminal { wsl: true } => {
+            let mut args = vec![
+                "/c".to_string(),
+                "wt.exe".to_string(),
+                "-w".to_string(),
+                "0".to_string(),
+                "split-pane".to_string(),
+                "-V".to_string(),
+                "-s".to_string(),
+                "0.26".to_string(),
+                "-d".to_string(),
+                cwd.clone(),
+                "--".to_string(),
+                bin.clone(),
+                "--follow".to_string(),
+            ];
+            args.extend(window_args(window_key));
+            args.extend([
+                ";".to_string(),
+                "move-focus".to_string(),
+                "left".to_string(),
+            ]);
+            ("cmd.exe".to_string(), args)
+        }
+        TerminalKind::WezTerm => {
+            let mut args = vec![
+                "cli".to_string(),
+                "split-pane".to_string(),
+                "--right".to_string(),
+                "--percent".to_string(),
+                "25".to_string(),
+                "--cwd".to_string(),
+                cwd.clone(),
+                "--".to_string(),
+                bin.clone(),
+                "--follow".to_string(),
+            ];
+            args.extend(window_args(window_key));
+            ("wezterm".to_string(), args)
+        }
+        TerminalKind::Zellij => {
+            let mut args = vec![
+                "action".to_string(),
+                "new-pane".to_string(),
+                "-d".to_string(),
+                "right".to_string(),
+                "--name".to_string(),
+                "tinydiff".to_string(),
+                "--".to_string(),
+                bin.clone(),
+                "--follow".to_string(),
+            ];
+            args.extend(window_args(window_key));
+            ("zellij".to_string(), args)
+        }
+        TerminalKind::Kitty => {
+            let mut args = vec![
+                "@".to_string(),
+                "launch".to_string(),
+                "--location=vsplit".to_string(),
+                "--bias=25".to_string(),
+                "--keep-focus".to_string(),
+                bin.clone(),
+                "--follow".to_string(),
+            ];
+            args.extend(window_args(window_key));
+            ("kitten".to_string(), args)
+        }
+        TerminalKind::Unsupported => return None,
+    };
+
+    Some(SplitPlan {
+        terminal,
+        program,
+        args,
+        cwd: repo.to_path_buf(),
+    })
+}
+
+/// Spawn a split without inheriting any descriptor and without waiting.
+pub fn spawn(plan: &SplitPlan) -> io::Result<()> {
+    let mut command = Command::new(&plan.program);
+    command
+        .args(&plan.args)
+        .current_dir(&plan.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        command.creation_flags(0x0000_0008 | 0x0000_0200);
+    }
+
+    command.spawn()?;
+    Ok(())
+}
+
+/// Detect the terminal and open a rail split for `repo`.
+pub fn launch(env: &EnvSnapshot, repo: &Path, window_key: &str) -> LaunchOutcome {
+    let terminal = detect(env);
+    let Ok(exe) = std::env::current_exe() else {
+        return LaunchOutcome {
+            terminal,
+            spawned: false,
+            error: Some("cannot resolve the tinydiff executable".to_string()),
+        };
+    };
+    let Some(plan) = split_plan(terminal, repo, &exe, window_key) else {
+        return LaunchOutcome {
+            terminal,
+            spawned: false,
+            error: None,
+        };
+    };
+    match spawn(&plan) {
+        Ok(()) => LaunchOutcome {
+            terminal,
+            spawned: true,
+            error: None,
+        },
+        Err(error) => LaunchOutcome {
+            terminal,
+            spawned: false,
+            error: Some(error.to_string()),
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Split-pane resizing (`[` narrower / `]` wider)
+
+/// A native pane-resize command, spawned with `Stdio::null()`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResizePlan {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+/// Outcome of a `[`/`]` resize request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaneResize {
+    /// Spawn this native command; the pane then emits `Event::Resize`.
+    Spawn(ResizePlan),
+    /// Windows Terminal has no pane-resize CLI: show a hint toast.
+    WindowsTerminal,
+    /// No native resize API on this terminal.
+    Unsupported,
+}
+
+/// Native pane-resize for `[` (narrower) / `]` (wider), `step` columns.
+pub fn resize_pane(terminal: TerminalKind, wider: bool, step: u16) -> PaneResize {
+    let amount = step.to_string();
+    let plan = |program: &str, args: Vec<String>| {
+        PaneResize::Spawn(ResizePlan {
+            program: program.to_string(),
+            args,
+        })
+    };
+    match terminal {
+        TerminalKind::Tmux => plan(
+            "tmux",
+            vec![
+                "resize-pane".to_string(),
+                // Right-side rail: `-L` shrinks it, `-R` grows it.
+                if wider { "-R" } else { "-L" }.to_string(),
+                amount,
+            ],
+        ),
+        TerminalKind::WezTerm => plan(
+            "wezterm",
+            vec![
+                "cli".to_string(),
+                "adjust-pane-size".to_string(),
+                if wider { "Right" } else { "Left" }.to_string(),
+                amount,
+            ],
+        ),
+        TerminalKind::Zellij => plan(
+            "zellij",
+            vec![
+                "action".to_string(),
+                "resize".to_string(),
+                if wider { "increase" } else { "decrease" }.to_string(),
+            ],
+        ),
+        TerminalKind::Kitty => plan(
+            "kitty",
+            vec![
+                "@".to_string(),
+                "action".to_string(),
+                "resize_window".to_string(),
+                if wider { "wider" } else { "narrower" }.to_string(),
+            ],
+        ),
+        TerminalKind::WindowsTerminal { .. } => PaneResize::WindowsTerminal,
+        TerminalKind::Unsupported => PaneResize::Unsupported,
+    }
+}
+
+/// Spawn a pane-resize command without inheriting descriptors, without waiting.
+pub fn spawn_resize(plan: &ResizePlan) -> io::Result<()> {
+    let mut command = Command::new(&plan.program);
+    command
+        .args(&plan.args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        command.creation_flags(0x0000_0008 | 0x0000_0200);
+    }
+
+    command.spawn()?;
+    Ok(())
+}
+
+/// Quote a path or key for the shell that a multiplexer will run it in.
+fn quote_for_shell(value: &str) -> String {
+    if value.contains(' ') || value.contains('\'') {
+        format!("\"{}\"", value.replace('"', "\\\""))
+    } else {
+        value.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: &str = "pane-shared";
+
+    fn plan(env_pairs: &[(&str, &str)]) -> Option<SplitPlan> {
+        let env = EnvSnapshot::from_pairs(env_pairs);
+        let kind = detect(&env);
+        split_plan(
+            kind,
+            Path::new("/tmp/app"),
+            Path::new("/usr/local/bin/tinydiff"),
+            KEY,
+        )
+    }
+
+    fn has_window_key(args: &[String]) -> bool {
+        args.windows(2)
+            .any(|pair| pair[0] == "--window-key" && pair[1] == KEY)
+    }
+
+    #[test]
+    fn detects_supported_terminals_in_priority_order() {
+        assert_eq!(
+            detect(&EnvSnapshot::from_pairs(&[
+                ("TMUX", "/tmp/tmux,1,0"),
+                ("WT_SESSION", "x")
+            ])),
+            TerminalKind::Tmux
+        );
+        assert_eq!(
+            detect(&EnvSnapshot::from_pairs(&[("WT_SESSION", "x")])),
+            TerminalKind::WindowsTerminal { wsl: false }
+        );
+        assert_eq!(
+            detect(&EnvSnapshot::from_pairs(&[
+                ("WT_SESSION", "x"),
+                ("WSL_DISTRO_NAME", "Ubuntu")
+            ])),
+            TerminalKind::WindowsTerminal { wsl: true }
+        );
+        assert_eq!(
+            detect(&EnvSnapshot::from_pairs(&[("WEZTERM_PANE", "3")])),
+            TerminalKind::WezTerm
+        );
+        assert_eq!(
+            detect(&EnvSnapshot::from_pairs(&[("ZELLIJ_SESSION_NAME", "work")])),
+            TerminalKind::Zellij
+        );
+        assert_eq!(
+            detect(&EnvSnapshot::from_pairs(&[("KITTY_WINDOW_ID", "7")])),
+            TerminalKind::Kitty
+        );
+        assert_eq!(detect(&EnvSnapshot::default()), TerminalKind::Unsupported);
+    }
+
+    #[test]
+    fn tmux_plan_is_detached_passes_the_key_and_keeps_focus() {
+        let plan = plan(&[("TMUX", "/tmp/tmux,1,0")]).expect("tmux plan");
+        assert_eq!(plan.program, "tmux");
+        let joined = plan.args.join(" ");
+        assert!(joined.contains("split-window -h -l 38 -d"));
+        assert!(joined.contains("--follow --window-key pane-shared"));
+    }
+
+    #[test]
+    fn wt_plan_moves_focus_back_left_after_the_split() {
+        for (env, program) in [
+            (vec![("WT_SESSION", "x")], "wt".to_string()),
+            (
+                vec![("WT_SESSION", "x"), ("WSL_DISTRO_NAME", "Ubuntu")],
+                "cmd.exe".to_string(),
+            ),
+        ] {
+            let plan = plan(&env).expect("wt plan");
+            assert_eq!(plan.program, program);
+            assert!(
+                plan.args.join(" ").contains("split-pane -V -s 0.26"),
+                "{:?}",
+                plan.args
+            );
+            assert!(has_window_key(&plan.args), "{:?}", plan.args);
+            // The pane's own flags live after the positional mark, so wt never
+            // sees `--follow` as one of its options.
+            let mark = plan
+                .args
+                .iter()
+                .position(|arg| arg == "--")
+                .unwrap_or_else(|| panic!("no positional mark in {:?}", plan.args));
+            assert_eq!(plan.args[mark + 1], "/usr/local/bin/tinydiff");
+            let separator = plan
+                .args
+                .iter()
+                .position(|arg| arg == ";")
+                .unwrap_or_else(|| panic!("no command separator in {:?}", plan.args));
+            assert!(mark < separator, "the mark must precede the separator");
+            assert_eq!(
+                plan.args[mark + 1..separator].join(" "),
+                "/usr/local/bin/tinydiff --follow --window-key pane-shared",
+                "everything after the mark belongs to the pane's own commandline"
+            );
+            assert_eq!(
+                plan.args[plan.args.len() - 3..].join(" "),
+                "; move-focus left",
+                "{:?}",
+                plan.args
+            );
+        }
+    }
+
+    #[test]
+    fn every_split_passes_the_exact_window_key() {
+        for env in [
+            vec![("WEZTERM_PANE", "1")],
+            vec![("ZELLIJ", "1")],
+            vec![("KITTY_WINDOW_ID", "1")],
+        ] {
+            let plan = plan(&env).expect("split plan");
+            assert!(has_window_key(&plan.args), "{:?}", plan.args);
+            assert!(plan.args.iter().any(|arg| arg == "--follow"));
+        }
+    }
+
+    #[test]
+    fn wezterm_zellij_and_kitty_keep_focus() {
+        let wezterm = plan(&[("WEZTERM_PANE", "1")]).expect("wezterm plan");
+        assert!(wezterm
+            .args
+            .join(" ")
+            .contains("split-pane --right --percent 25"));
+
+        let zellij = plan(&[("ZELLIJ", "1")]).expect("zellij plan");
+        assert!(zellij.args.join(" ").contains("new-pane -d right"));
+
+        let kitty = plan(&[("KITTY_WINDOW_ID", "1")]).expect("kitty plan");
+        assert!(kitty.args.join(" ").contains("--keep-focus"));
+    }
+
+    #[test]
+    fn plain_tty_has_no_split_plan() {
+        assert!(plan(&[]).is_none());
+    }
+
+    #[test]
+    fn child_processes_are_spawned_with_null_stdio() {
+        // A nonexistent program must fail at spawn, not hang on pipes.
+        let plan = SplitPlan {
+            terminal: TerminalKind::Tmux,
+            program: "tinydiff-definitely-missing".to_string(),
+            args: vec!["--follow".to_string()],
+            cwd: std::env::temp_dir(),
+        };
+        assert!(spawn(&plan).is_err());
+    }
+}

@@ -1,0 +1,21 @@
+/target
+node_modules/
+
+# Native binaries are staged by the release workflow, never committed.
+npm/platforms/*/bin/tinydiff
+npm/platforms/*/bin/tinydiff.exe
+
+# OS / editor scratch
+.DS_Store
+Thumbs.db
+*.exe
+
+# temp / scratch / backups
+*.tmp
+*.bak
+*.orig
+*.log
+*~
+.#*
+*.swp
+*.swo
