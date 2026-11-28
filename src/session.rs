@@ -246,8 +246,19 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 pub fn read_focus(session: &Session) -> Option<Focus> {
-    let text = fs::read_to_string(session.paths.focus_file(&session.window_key)).ok()?;
+    read_focus_at(&session.paths.focus_file(&session.window_key))
+}
+
+/// Read `focus/<window_key>.json`.
+pub fn read_focus_at(path: &Path) -> Option<Focus> {
+    let text = fs::read_to_string(path).ok()?;
     serde_json::from_str(&text).ok()
+}
+
+/// Read the shared `focus/default.json` (background-service agents like
+/// OpenCode often signal under `window_key == "default"`).
+pub fn read_default_focus(session: &Session) -> Option<Focus> {
+    read_focus_at(&session.paths.focus_file("default"))
 }
 
 pub fn write_focus(session: &Session, focus: &Focus) -> io::Result<()> {

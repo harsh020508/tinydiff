@@ -364,3 +364,74 @@ fn push_range(
         out.push(InlineSpan { range: start..end });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyword_string_comment_number_function() {
+        let line = r#"fn render(x: u32) { // hi"#; // trailing comment test separate
+        let spans = tokenize(
+            "src/main.rs",
+            r#"fn render(x: u32) { println!("ok"); } // c"#,
+        );
+        let kinds: Vec<TokenKind> = spans.iter().map(|s| s.kind).collect();
+        assert!(kinds.contains(&TokenKind::Keyword), "{spans:?}");
+        assert!(
+            kinds.contains(&TokenKind::Number) || kinds.contains(&TokenKind::Str),
+            "{spans:?}"
+        );
+        assert!(kinds.contains(&TokenKind::Function), "{spans:?}");
+        assert!(kinds.contains(&TokenKind::Comment), "{spans:?}");
+        assert!(kinds.contains(&TokenKind::Str), "{spans:?}");
+        let _ = line;
+    }
+
+    #[test]
+    fn numbers_and_strings() {
+        let spans = tokenize("x.js", r#"const a = 0x1F + 3.14 + "s";"#);
+        assert!(spans.iter().any(|s| s.kind == TokenKind::Keyword));
+        assert!(spans.iter().any(|s| s.kind == TokenKind::Number));
+        assert!(spans.iter().any(|s| s.kind == TokenKind::Str));
+    }
+
+    #[test]
+    fn comment_markers_per_language() {
+        assert!(tokenize("x.rs", "a // c")
+            .iter()
+            .any(|s| s.kind == TokenKind::Comment));
+        assert!(tokenize("x.py", "a # c")
+            .iter()
+            .any(|s| s.kind == TokenKind::Comment));
+        assert!(tokenize("x.yml", "a: 1 # c")
+            .iter()
+            .any(|s| s.kind == TokenKind::Comment));
+    }
+
+    #[test]
+    fn word_level_inline_changes() {
+        let (removed, added) = inline_changes("const ttl = 3600;", "const ttl = 7200;");
+        assert!(!removed.is_empty());
+        assert!(!added.is_empty());
+        // unchanged prefix `const ttl = ` is not flagged
+        let old = "const ttl = 3600;";
+        assert!(removed.iter().all(|s| old[s.range.clone()].contains('3')
+            || old[s.range.clone()].contains('6')
+            || old[s.range.clone()].contains('0')));
+    }
+
+    #[test]
+    fn identical_lines_have_no_inline_changes() {
+        let (removed, added) = inline_changes("same", "same");
+        assert!(removed.is_empty());
+        assert!(added.is_empty());
+    }
+
+    #[test]
+    fn added_and_removed_word_spans() {
+        let (removed, added) = inline_changes("hello world", "hello there");
+        assert!(!removed.is_empty());
+        assert!(!added.is_empty());
+    }
+}

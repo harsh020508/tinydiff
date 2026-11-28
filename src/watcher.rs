@@ -152,9 +152,11 @@ fn spawn_focus(focus: FocusWatch, events: Sender<Event>) {
                     return;
                 };
                 if event.paths.iter().any(|candidate| {
-                    candidate
-                        .file_name()
-                        .is_some_and(|name| name == file_name.as_str())
+                    candidate.file_name().is_some_and(|name| {
+                        // Watch this window's `focus/<key>.json` AND the shared
+                        // `focus/default.json` (background-service agents).
+                        name == file_name.as_str() || name == "default.json"
+                    })
                 }) {
                     let _ = callback_events.send(Event::FocusChanged);
                 }

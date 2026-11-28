@@ -256,11 +256,15 @@ impl App {
 
     /// Re-resolve the theme from the paired agent + repo + process env.
     pub fn refresh_theme(&mut self) {
-        let env = crate::session::EnvSnapshot::from_process();
+        self.refresh_theme_with(&crate::session::EnvSnapshot::from_process());
+    }
+
+    /// Re-resolve against an injected environment (tests + paired re-resolve).
+    pub fn refresh_theme_with(&mut self, env: &crate::session::EnvSnapshot) {
         self.apply_theme(crate::theme::resolve(
             self.agent.as_deref(),
             &self.root,
-            &env,
+            env,
         ));
     }
 
@@ -1031,7 +1035,18 @@ impl App {
         let Some(session) = self.session.clone() else {
             return Vec::new();
         };
-        let Some(focus) = session::read_focus(&session) else {
+        // This window's `focus/<key>.json` plus the shared `focus/default.json`;
+        // adopt whichever has the newer `updated_at`. (Background-service
+        // agents like OpenCode write `default.json`.)
+        let primary = session::read_focus(&session);
+        let shared = session::read_default_focus(&session);
+        let focus = match (primary, shared) {
+            (Some(a), Some(b)) => Some(if b.updated_at > a.updated_at { b } else { a }),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let Some(focus) = focus else {
             return Vec::new();
         };
         self.apply_focus(focus)
@@ -1043,7 +1058,14 @@ impl App {
             return Vec::new();
         }
         if let Some(session) = &self.session {
-            if session.window_key != focus.window_key {
+            // Accept this window's key AND updates from the shared `default`
+            // window key; `q` dismissal still holds; lockfile window key intact.
+            let key_matches =
+                session.window_key == focus.window_key || focus.window_key == "default";
+            if !key_matches {
+                return Vec::new();
+            }
+            if session::dismissal_active(session, &focus.repo_root) {
                 return Vec::new();
             }
         }
