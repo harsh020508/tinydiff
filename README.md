@@ -17,10 +17,7 @@
 
 ## Why I built this
 
-> People keep asking how to review an agent's diff without leaving the terminal:
-> ["how do you review what the AI changed without opening an IDE on the side?"](https://www.reddit.com/r/ClaudeAI/comments/1w1atmj/anyone_using_claude_code_in_the_terminal_how_do/) — 174 comments
-> ["reviewing code changes written during a live session"](https://www.reddit.com/r/ExperiencedDevs/comments/1y5bh5q/how_do_you_review_code_changes_that_claude_code/) — 122 comments
-> ["reviewing diffs without rubber-stamping them"](https://www.reddit.com/r/ClaudeCode/comments/1x80fas/how_do_you_actually_review_claude_codes_diffs/) — 69 comments
+Built as a simple answer to [this r/vibecoding thread](https://www.reddit.com/r/vibecoding/comments/1m53rnz/diff_tool_for_claude_code/) asking for a clean way to see live inline diffs while using terminal coding agents—without switching back to a heavy IDE or learning Vim.
 
 CLI agents edit faster than you can track, and running `git diff` after every tool call breaks flow. `tinydiff` opens beside your agent, follows you across projects and sessions, matches the agent's live theme, and lets you accept (`a`) or revert (`x`) a single hunk in one keypress—with full mouse selection and scrolling when you want it.
 
@@ -47,21 +44,8 @@ No Rust required. Pick one:
    cargo install tinydiff && tinydiff setup
    ```
 
-**Zero-hook trial** — no config files are touched; the rail opens beside any CLI agent:
-
-```sh
-tinydiff run -- claude
-```
-
-### Learn in 10 Seconds
-
-| Key | Action |
-| --- | --- |
-| `↑↓` / mouse | Navigate; click a file to fold or unfold it |
-| `a` | Accept the focused hunk |
-| `x` / `u` | Revert the focused hunk / undo |
-| `m` → `S` | Note a hunk, then send your notes to the agent |
-| `?` | Open the in-app key guide |
+> **Zero-hook trial:** `tinydiff run -- claude` / `tinydiff run -- opencode`.
+> No config files are touched; the rail opens beside any CLI agent.
 
 `cd` into any repository and launch `claude`, `opencode`, `codex`, `gemini`, `qwen`, `cursor-agent`, `droid`, or `cline`—or wrap any other CLI agent with `tinydiff run -- <agent>`. In Windows Terminal, tmux, WezTerm, Zellij, Kitty, or iTerm2, the rail opens in a right-hand split and stays live.
 
@@ -87,9 +71,6 @@ Use `tinydiff --theme terminal` to inherit your terminal's real background via O
 | Footprint | ~1.7 MB, no `libgit2` / `syntect` | Git itself | Separate Go binary | Full IDE install |
 
 ## Works out of the box with
-
-<details>
-<summary>Agent and terminal support</summary>
 
 **Agents**
 
@@ -122,12 +103,7 @@ Use `tinydiff --theme terminal` to inherit your terminal's real background via O
 
 Every merge is non-destructive and idempotent: unrelated hooks and JSON keys survive setup, a second setup adds nothing, and uninstall restores the file. Codex needs its one-time `/hooks` approval; OpenCode needs a restart to load the plugin.
 
-</details>
-
 ## Keybindings
-
-<details>
-<summary>All keybindings</summary>
 
 | Key | Action |
 | --- | --- |
@@ -150,10 +126,7 @@ Every merge is non-destructive and idempotent: unrelated hooks and JSON keys sur
 | `←` / `→` | Pan long lines |
 | `z` | Fold the rail to a two-line ticker |
 | `q` | Quit and remember this repo as dismissed |
-| `?` | Toggle the compact in-app key guide |
-| Click / wheel | Select or fold rows, click scope pills and repo tabs, scroll; click the footer `?` for help |
-
-</details>
+| Click / wheel | Select, fold, switch tabs, scroll |
 
 ## Trust, diagnostics, clean uninstall
 
