@@ -8,16 +8,16 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-use super::{clip, divider, inner_width, padded, span_width, PAD_X};
+use super::{clip, divider, inner_width, padded, PAD_X};
 use crate::app::{App, Counts};
 use crate::git::Scope;
 use crate::theme::Theme;
 
-const SCOPE_LABELS: [(Scope, &str, &str, &str); 4] = [
-    (Scope::Turn, "Turn", "Turn", "T"),
-    (Scope::Unreviewed, "Unreviewed", "Unrev", "Unrev"),
-    (Scope::All, "All", "All", "All"),
-    (Scope::LastCommit, "Commit", "Commit", "Cmt"),
+const SCOPE_LABELS: [(Scope, &str, &str, &str, &str); 4] = [
+    (Scope::Turn, "Turn", "Turn", "T", "T"),
+    (Scope::Unreviewed, "Unreviewed", "Unrev", "Unrev", "U"),
+    (Scope::All, "All", "All", "All", "A"),
+    (Scope::LastCommit, "Commit", "Commit", "Cmt", "C"),
 ];
 
 pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -65,21 +65,6 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
         ),
     ];
 
-    if !(app.follow && app.tabs.len() > 1) {
-        if let Some(branch) = app.current_branch.as_deref() {
-            let right_width: usize = right.iter().map(span_width).sum();
-            let used: usize = title.iter().map(span_width).sum();
-            let room = inner_width(width).saturating_sub(used + right_width + 1);
-            if room > 4 {
-                title.push(Span::styled(" · ", Style::default().fg(theme.text_muted)));
-                title.push(Span::styled(
-                    clip(branch, room - 3),
-                    Style::default().fg(theme.text_muted),
-                ));
-            }
-        }
-    }
-
     lines.push(padded(&theme, title, right, width, theme.bg, false));
 
     // --- row 2: understated scope switcher `Turn · Unreviewed · All · Commit`. ---
@@ -87,6 +72,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
         lines.push(scope_line(app, &theme, width, area));
     } else {
         app.scope_boxes.clear();
+        app.lock_box = None;
     }
 
     frame.render_widget(Paragraph::new(lines), area);
@@ -97,11 +83,15 @@ fn build_scope_spans(
     theme: &Theme,
     padded: bool,
     tier: usize,
+    limit: usize,
 ) -> (Vec<Span<'static>>, usize, Vec<(usize, usize, Scope)>) {
     let mut spans = Vec::new();
     let mut boxes = Vec::new();
     let mut total = 0usize;
-    for (index, (scope, full, compact, tiny)) in SCOPE_LABELS.iter().enumerate() {
+    for (index, (scope, full, compact, tiny, micro)) in SCOPE_LABELS.iter().enumerate() {
+        if index >= limit {
+            break;
+        }
         let active = app.scope == *scope;
         if index > 0 {
             spans.push(Span::styled(" · ", Style::default().fg(theme.text_muted)));
@@ -110,7 +100,8 @@ fn build_scope_spans(
         let label = match tier {
             0 => *full,
             1 => *compact,
-            _ => *tiny,
+            2 => *tiny,
+            _ => *micro,
         };
         let text = if padded {
             format!(" {label} ")
@@ -137,21 +128,51 @@ fn build_scope_spans(
     (spans, total, boxes)
 }
 
+fn lock_text(locked: bool, tier: usize) -> &'static str {
+    match (locked, tier) {
+        (true, 0) => " ● Push: Locked ",
+        (true, 1) => " ● Locked ",
+        (true, _) => " ● L ",
+        (false, 0) => " ○ Push: Open ",
+        (false, 1) => " ○ Open ",
+        (false, _) => " ○ L ",
+    }
+}
+
+/// Row 2: the scope switcher plus an always-visible, clickable lock pill.
+///
+/// Scope labels are dropped from the right first; the lock pill survives every
+/// width so the Push Lock state is never hidden.
 fn scope_line(app: &mut App, theme: &Theme, width: u16, area: Rect) -> Line<'static> {
     let inner = inner_width(width);
-    let candidates = [(true, 0), (false, 0), (false, 1), (false, 2)];
+    let scope_candidates = [(true, 0), (false, 0), (false, 1), (false, 2), (false, 3)];
     let mut chosen = None;
-    for &(padded, tier) in &candidates {
-        let built = build_scope_spans(app, theme, padded, tier);
-        if built.1 <= inner {
-            chosen = Some(built);
-            break;
+    'search: for limit in (0..=SCOPE_LABELS.len()).rev() {
+        for lock_tier in 0..3 {
+            let lock = lock_text(app.push_locked, lock_tier);
+            let lock_width = lock.chars().count();
+            for &(padded, tier) in &scope_candidates {
+                let built = build_scope_spans(app, theme, padded, tier, limit);
+                let separator = usize::from(!built.2.is_empty()) * 3;
+                if built.1 + separator + lock_width <= inner {
+                    chosen = Some((built, lock, lock_width, separator));
+                    break 'search;
+                }
+            }
         }
     }
-    let (spans, _, boxes) = chosen.unwrap_or_else(|| build_scope_spans(app, theme, false, 2));
+    let (built, lock, lock_width, separator) = chosen.unwrap_or_else(|| {
+        (
+            build_scope_spans(app, theme, false, 3, 0),
+            lock_text(app.push_locked, 2),
+            5,
+            0,
+        )
+    });
+    let (mut spans, scope_width, boxes) = built;
+
     app.scope_boxes = boxes
         .into_iter()
-        .filter(|(_, end, _)| *end <= inner)
         .map(|(left, right, scope)| {
             (
                 area.x.saturating_add(2).saturating_add(left as u16),
@@ -161,37 +182,31 @@ fn scope_line(app: &mut App, theme: &Theme, width: u16, area: Rect) -> Line<'sta
             )
         })
         .collect();
+    let lock_left = area
+        .x
+        .saturating_add(2)
+        .saturating_add(scope_width as u16)
+        .saturating_add(separator as u16);
+    app.lock_box = Some((
+        lock_left,
+        lock_left.saturating_add(lock_width as u16),
+        area.y.saturating_add(1),
+    ));
 
-    let mut spans = spans;
-    // Auto-committed pill: quiet sha on the active `Commit` scope.
-    if app.scope == Scope::LastCommit {
-        if let Some(sha) = &app.committed {
-            spans.push(Span::styled(" · ", Style::default().fg(theme.text_muted)));
-            spans.push(Span::styled(
-                sha.clone(),
-                Style::default().fg(theme.text_muted),
-            ));
-        }
+    if separator > 0 {
+        spans.push(Span::styled(" · ", Style::default().fg(theme.text_muted)));
     }
-    // Fit: drop trailing spans rather than clip mid-word.
-    let mut spans = fit_spans(spans, inner);
+    spans.push(Span::styled(
+        lock,
+        if app.push_locked {
+            Style::default().fg(theme.accent)
+        } else {
+            Style::default().fg(theme.text_muted)
+        },
+    ));
     spans.insert(0, divider(theme, false));
     spans.insert(1, Span::raw(" ".repeat(PAD_X as usize)));
     Line::from(spans)
-}
-
-fn fit_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Span<'static>> {
-    let mut used = 0usize;
-    let mut out = Vec::new();
-    for span in spans {
-        let len = span_width(&span);
-        if used + len > width {
-            break;
-        }
-        used += len;
-        out.push(span);
-    }
-    out
 }
 
 /// `● ` prefix occupies two columns before the first tab.

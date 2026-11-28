@@ -343,6 +343,12 @@ pub fn signal_command(binary: &Path, agent: &str, event: &str) -> String {
     format!("{bin} signal --agent {agent} --event {event}")
 }
 
+/// Guard command installed in Claude's `PreToolUse` hook.
+pub fn guard_push_command(binary: &Path, agent: &str) -> String {
+    let bin = quote_command_token(&binary.to_string_lossy());
+    format!("{bin} guard push --agent {agent}")
+}
+
 fn quote_command_token(raw: &str) -> String {
     let needs_quotes = raw.is_empty()
         || raw
@@ -397,10 +403,13 @@ fn split_command_tokens(command: &str) -> Vec<String> {
 pub fn is_managed_command(command: &str, agent: &str) -> bool {
     let tokens = split_command_tokens(command);
     let has_signal = tokens.iter().skip(1).any(|tok| tok == "signal");
+    let has_guard = tokens
+        .windows(2)
+        .any(|pair| pair[0] == "guard" && pair[1] == "push");
     let has_agent = tokens
         .windows(2)
         .any(|pair| pair[0] == "--agent" && pair[1] == agent);
-    has_signal && has_agent
+    (has_signal || has_guard) && has_agent
 }
 
 /// Description of one wrapped hook (`hooks.<Event>[].hooks[]`).
@@ -412,6 +421,7 @@ pub struct HookSpec {
     pub name: Option<&'static str>,
     pub timeout: Option<u64>,
     pub command_windows: bool,
+    pub guard_push: bool,
 }
 
 impl HookSpec {
@@ -423,7 +433,14 @@ impl HookSpec {
             name: None,
             timeout: None,
             command_windows: false,
+            guard_push: false,
         }
+    }
+
+    /// Use `tinydiff guard push` instead of the signal hot path.
+    pub fn guard_push(mut self) -> Self {
+        self.guard_push = true;
+        self
     }
 
     pub fn matcher(mut self, matcher: &'static str) -> Self {
@@ -589,7 +606,11 @@ fn event_array<'a>(
 }
 
 fn wrapped_entry(spec: &HookSpec, binary: &Path, agent: &str) -> Value {
-    let command = signal_command(binary, agent, spec.signal_event);
+    let command = if spec.guard_push {
+        guard_push_command(binary, agent)
+    } else {
+        signal_command(binary, agent, spec.signal_event)
+    };
     let mut hook = Map::new();
     hook.insert("type".to_string(), json!("command"));
     hook.insert("command".to_string(), json!(command));

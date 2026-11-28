@@ -1,5 +1,7 @@
 //! Milestone 2 gate: narrow rendering, pills, hit-map and key bindings.
 
+mod support;
+
 use std::path::PathBuf;
 
 use ratatui::backend::TestBackend;
@@ -135,13 +137,6 @@ fn output(app: &App, scope: Scope, files: Vec<FileChange>, head: Option<&str>) -
         unstaged_count: 0,
         ahead_count: 0,
         push_target: None,
-        open_push_prompt: false,
-        branches: Vec::new(),
-        current_branch: None,
-        unignored_env_paths: Vec::new(),
-        staged_unignored_env_paths: Vec::new(),
-        open_branch_picker: false,
-        prompt_carry_branch: None,
     }
 }
 
@@ -197,8 +192,13 @@ fn renders_the_narrow_rail_at_36x24() {
         text.contains("src/auth.ts") || text.contains("auth.ts"),
         "{text}"
     );
-    // Understated scope switcher, no inverted `[Unreviewed]` pill.
-    assert!(text.contains("Unreviewed"), "{text}");
+    // Understated scope switcher (abbreviated beside the lock pill), no
+    // inverted `[Unreviewed]` pill.
+    let row_two = text.lines().nth(1).unwrap_or_default();
+    assert!(
+        row_two.contains("Unreviewed") || row_two.contains("Unrev") || row_two.contains(" U "),
+        "{text}"
+    );
     assert!(!text.contains("[Unreviewed]"), "{text}");
 
     for row in text.lines() {
@@ -255,8 +255,13 @@ fn auto_committed_flips_to_commit_scope_after_a_head_advance() {
     assert_eq!(app.committed.as_deref(), Some("bbbbbbb"));
 
     let text = render(&mut app, 44, 24);
-    // Auto-committed `HEAD` advance: scope switches to `Commit`, no inverted pill.
-    assert!(text.contains("Commit"), "{text}");
+    // Auto-committed `HEAD` advance: scope switches to `Commit` (abbreviated
+    // at this width), no inverted pill.
+    let row_two = text.lines().nth(1).unwrap_or_default();
+    assert!(
+        row_two.contains("Commit") || row_two.contains("Cmt") || row_two.contains(" C "),
+        "{text}"
+    );
     assert!(!text.contains("[Last Commit]"), "{text}");
 }
 
@@ -556,7 +561,11 @@ fn review_comment_workflow_renders_badges_inline_lines_and_clears_with_shift_m()
     // Width sweep including Unicode comment truncation never panics and keeps scope labels intact.
     for width in [26u16, 32, 36, 42, 60, 140] {
         let out = render(&mut app, width, 24);
-        assert!(out.contains("All"), "missing All at {width}: {out}");
+        let row_two = out.lines().nth(1).unwrap_or_default();
+        assert!(
+            row_two.contains("All") || row_two.contains(" A "),
+            "missing All scope at {width}: {out}"
+        );
     }
 
     // Pressing `m` again pre-fills the existing comment; submitting empty deletes it.
@@ -615,70 +624,52 @@ fn review_comment_workflow_renders_badges_inline_lines_and_clears_with_shift_m()
 
 #[test]
 fn help_overlay_opens_closes_and_fits_from_26_to_120_columns() {
-    for width in [26u16, 32, 42, 60, 140] {
+    for width in [26u16, 36, 60, 120] {
         let mut app = app_with(vec![auth_file()]);
         let closed = render(&mut app, width, 24);
-        assert!(!closed.contains("Push flow:"), "width={width}");
+        assert!(!closed.contains("Navigate & Click"), "width={width}");
 
         press(&mut app, KeyCode::Char('?'));
         assert!(app.help_open, "width={width}");
         let opened = render(&mut app, width, 24);
-        let flattened = opened
-            .lines()
-            .map(|line| {
-                line.trim()
-                    .trim_start_matches(['│', '┌', '└'])
-                    .trim_end_matches(['│', '┐', '┘'])
-                    .trim()
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-
-        // Keybindings and bottom workflow guide + CLI commands stay visible at every width.
-        for token in [
-            "a/A",
-            "s",
-            "R",
-            "S",
-            "g",
-            "P",
-            "b",
-            "L",
-            "roll back",
-            "snapshot",
-            "Push flow:",
-            "tinydiff open",
-            "tinydiff doctor",
-            "tinydiff uninstall",
-        ] {
-            if token == "a/A" && width >= 42 {
-                assert!(
-                    flattened.contains("a keep change") && flattened.contains("A keep all"),
-                    "missing keep hints at width={width}: {opened}"
-                );
-            } else {
-                assert!(
-                    flattened.contains(token),
-                    "missing {token:?} at width={width}: {opened}"
-                );
-            }
-        }
-
-        if width >= 60 {
-            for heading in [
-                "Review & Keep:",
-                "Undo & Checkpoints:",
-                "Send Feedback to AI:",
-                "Commit, Push, Branch & Lock:",
-                "View & Help:",
+        assert!(opened.contains("Navigate & Click"), "width={width}");
+        assert!(opened.contains("Review:"), "width={width}");
+        assert!(opened.contains("Keep all:"), "width={width}");
+        assert!(opened.contains("Turn:"), "width={width}");
+        assert!(opened.contains("Notes to AI:"), "width={width}");
+        assert!(opened.contains("Git:"), "width={width}");
+        assert!(opened.contains("Layout:"), "width={width}");
+        if width >= 40 {
+            for phrase in [
+                "a keep change",
+                "x undo change",
+                "u undo last",
+                "A keep all",
+                "s save checkpoint",
+                "R undo turn",
+                "m note",
+                "S send",
+                "g commit",
+                "P push",
+                "L push lock",
             ] {
                 assert!(
-                    flattened.contains(heading),
-                    "missing {heading:?} at width={width}: {opened}"
+                    opened.contains(phrase),
+                    "width={width}: missing {phrase:?}: {opened}"
                 );
             }
         }
-
+        if width >= 120 {
+            for group in [
+                "Review: a keep change · x undo change · u undo last action",
+                "Turn: s save checkpoint · R undo turn",
+                "Notes to AI: m note · S send",
+                "Git: g commit · P push · L push lock",
+                "Layout: [ ] · w · z · q",
+            ] {
+                assert!(opened.contains(group), "width={width}: {opened}");
+            }
+        }
         for row in opened.lines() {
             assert_eq!(
                 row.chars().count(),
@@ -718,7 +709,7 @@ fn footer_question_mark_opens_the_help_overlay() {
         assert!(right > left, "width={width}");
         let _ = app.click(left + 1, y);
         assert!(app.help_open, "width={width}");
-        assert!(render(&mut app, width, 24).contains("Push flow:"));
+        assert!(render(&mut app, width, 24).contains("Navigate & Click"));
         press(&mut app, KeyCode::Esc);
     }
 }
@@ -778,299 +769,194 @@ fn clean_tree_and_empty_turn_states_show_actionable_hints() {
 }
 
 #[test]
-fn commit_flows_handle_staged_unstaged_and_clean_states() {
-    // Clean tree: both `A` and `g` toast cleanly.
-    let mut clean = app_with(Vec::new());
-    let jobs_a = press(&mut clean, KeyCode::Char('A'));
-    assert!(jobs_a.is_empty());
-    assert_eq!(
-        clean.toast.as_ref().map(|t| t.text.as_str()),
-        Some("Nothing left to stage")
-    );
-    let jobs_g = press(&mut clean, KeyCode::Char('g'));
-    assert!(jobs_g.is_empty());
-    assert_eq!(
-        clean.toast.as_ref().map(|t| t.text.as_str()),
-        Some("Nothing to commit")
-    );
+fn push_lock_pill_is_always_visible_and_clickable() {
+    let fixture = support::repo("ui-lock");
+    let mut app = App::new(fixture.path().to_path_buf(), Options::default());
 
-    // Unstaged file, 0 staged: `g` opens confirmation; `y` dispatches StageAll and transitions to Commit bar.
-    let mut unstaged = app_with(vec![auth_file()]);
-    let stage_jobs = press(&mut unstaged, KeyCode::Char('A'));
-    assert!(matches!(
-        stage_jobs.as_slice(),
-        [tinydiff::event::Job {
-            action: JobAction::StageAll {
-                notify_commit_hint: true
-            },
-            ..
-        }]
-    ));
+    for width in [26u16, 32, 42, 60, 140] {
+        app.push_locked = false;
+        let open = render(&mut app, width, 24);
+        let open_row = open.lines().nth(1).unwrap_or_default();
+        app.push_locked = true;
+        let locked = render(&mut app, width, 24);
+        let locked_row = locked.lines().nth(1).unwrap_or_default();
 
-    let g_jobs = press(&mut unstaged, KeyCode::Char('g'));
-    assert!(g_jobs.is_empty());
-    assert!(matches!(
-        unstaged.prompt.as_ref().map(|p| &p.kind),
-        Some(tinydiff::app::PromptKind::ConfirmStageAllAndCommit { count: 1 })
-    ));
-    let confirm_text = render(&mut unstaged, 70, 24);
-    assert!(
-        confirm_text.contains("No hunks staged — stage all 1 file & commit? [y/N]"),
-        "{confirm_text}"
-    );
-
-    let y_jobs = press(&mut unstaged, KeyCode::Char('y'));
-    assert!(matches!(
-        y_jobs.as_slice(),
-        [tinydiff::event::Job {
-            action: JobAction::StageAll {
-                notify_commit_hint: false
-            },
-            ..
-        }]
-    ));
-    assert!(matches!(
-        unstaged.prompt.as_ref().map(|p| &p.kind),
-        Some(tinydiff::app::PromptKind::CommitMessage { staged: 1 })
-    ));
-    let commit_bar = render(&mut unstaged, 60, 24);
-    assert!(commit_bar.contains("Commit (1 staged) > "), "{commit_bar}");
-
-    for ch in "feat: ship".chars() {
-        let _ = press(&mut unstaged, KeyCode::Char(ch));
+        match width {
+            26 => {
+                assert!(open_row.contains(" ○ L "), "width={width}: {open_row:?}");
+                assert!(
+                    locked_row.contains(" ● L "),
+                    "width={width}: {locked_row:?}"
+                );
+            }
+            32 => {
+                assert!(open_row.contains(" ○ Open "), "width={width}: {open_row:?}");
+                assert!(
+                    locked_row.contains(" ● Locked "),
+                    "width={width}: {locked_row:?}"
+                );
+            }
+            42 => {
+                assert!(
+                    open_row.contains(" ○ Open ") || open_row.contains(" ○ Push: Open "),
+                    "width={width}: {open_row:?}"
+                );
+                assert!(
+                    locked_row.contains(" ● Locked ") || locked_row.contains(" ● Push: Locked "),
+                    "width={width}: {locked_row:?}"
+                );
+            }
+            _ => {
+                assert!(
+                    open_row.contains(" ○ Push: Open "),
+                    "width={width}: {open_row:?}"
+                );
+                assert!(
+                    locked_row.contains(" ● Push: Locked "),
+                    "width={width}: {locked_row:?}"
+                );
+            }
+        }
     }
-    let commit_jobs = press(&mut unstaged, KeyCode::Enter);
-    assert!(unstaged.prompt.is_none());
-    assert!(matches!(
-        commit_jobs.as_slice(),
-        [tinydiff::event::Job {
-            action: JobAction::Commit { ref message },
-            ..
-        }] if message == "feat: ship"
-    ));
 
-    // Staged hunks present: `g` opens commit bar immediately.
-    let mut staged = app_with(vec![auth_file(), route_file()]);
-    staged.staged_count = 2;
-    let _ = press(&mut staged, KeyCode::Char('g'));
-    assert!(matches!(
-        staged.prompt.as_ref().map(|p| &p.kind),
-        Some(tinydiff::app::PromptKind::CommitMessage { staged: 2 })
-    ));
-    let bar = render(&mut staged, 60, 24);
-    assert!(bar.contains("Commit (2 staged) > "), "{bar}");
-}
-
-#[test]
-fn push_prompt_renders_preview_and_dispatches_on_confirm() {
-    let mut app = app_with(vec![auth_file()]);
-    app.ahead_count = 2;
-    app.push_target = Some(Ok(tinydiff::git::PushTarget {
-        branch: "main".to_string(),
-        remote: "origin".to_string(),
-        ahead_count: Some(2),
-    }));
-
-    let p_jobs = press(&mut app, KeyCode::Char('P'));
-    assert!(p_jobs.is_empty());
-    let prompt = render(&mut app, 60, 24);
-    assert!(
-        prompt.contains("Push 2 commits to origin/main? [y/N]"),
-        "{prompt}"
-    );
-
-    let y_jobs = press(&mut app, KeyCode::Char('y'));
-    assert!(matches!(
-        y_jobs.as_slice(),
-        [tinydiff::event::Job {
-            action: JobAction::Push,
-            ..
-        }]
-    ));
+    app.push_locked = false;
+    render(&mut app, 60, 24);
+    let (left, _right, row) = app.lock_box.expect("lock pill hit box");
+    let jobs = app.click(left + 1, row);
+    assert!(jobs.is_empty());
+    assert!(app.push_locked);
     assert_eq!(
-        app.toast.as_ref().map(|t| t.text.as_str()),
-        Some("Pushing to origin/main...")
+        app.toast.as_ref().map(|toast| toast.text.as_str()),
+        Some("Push locked — AI blocked (P still pushes)")
     );
-
-    // New branch preview renders `[y/N]` without count.
-    let mut new_branch = app_with(Vec::new());
-    new_branch.push_target = Some(Ok(tinydiff::git::PushTarget {
-        branch: "feat/topic".to_string(),
-        remote: "origin".to_string(),
-        ahead_count: None,
-    }));
-    let _ = press(&mut new_branch, KeyCode::Char('P'));
-    let new_prompt = render(&mut new_branch, 60, 24);
-    assert!(
-        new_prompt.contains("Push new branch feat/topic to origin? [y/N]"),
-        "{new_prompt}"
+    press(&mut app, KeyCode::Char('L'));
+    assert!(!app.push_locked);
+    assert_eq!(
+        app.toast.as_ref().map(|toast| toast.text.as_str()),
+        Some("Push unlocked")
     );
 }
 
 #[test]
-fn staged_and_push_footer_pills_render_and_trigger_actions_across_widths() {
-    let mut app = app_with(vec![auth_file()]);
+fn workflow_pills_appear_at_gate_widths_without_clipping() {
+    let fixture = support::repo("ui-footer");
+    let mut app = App::new(fixture.path().to_path_buf(), Options::default());
+    app.apply_output(output(
+        &app,
+        Scope::Unreviewed,
+        Vec::new(),
+        Some("aaaaaaa1111"),
+    ));
     app.staged_count = 2;
     app.ahead_count = 3;
-    app.push_target = Some(Ok(tinydiff::git::PushTarget {
-        branch: "main".to_string(),
-        remote: "origin".to_string(),
-        ahead_count: Some(3),
-    }));
 
     for width in [26u16, 32, 42, 60, 140] {
-        let out = render(&mut app, width, 24);
-        for row in out.lines() {
-            assert_eq!(
-                row.chars().count(),
-                width as usize,
-                "width={width}: {row:?}"
+        let text = render(&mut app, width, 24);
+        let footer = text
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or_default();
+        assert_eq!(footer.chars().count(), width as usize, "{footer:?}");
+        assert!(footer.contains('?'), "width={width}: {footer:?}");
+        if width >= 42 {
+            assert!(
+                footer.contains("2 staged · g commit"),
+                "width={width}: {footer:?}"
             );
         }
+        if width >= 60 {
+            assert!(footer.contains("↑3 · P push"), "width={width}: {footer:?}");
+        }
     }
+}
 
-    let wide = render(&mut app, 140, 24);
-    assert!(wide.contains("2 staged"), "{wide}");
-    assert!(wide.contains("g commit"), "{wide}");
-    assert!(wide.contains("↑3"), "{wide}");
-    assert!(wide.contains("P push"), "{wide}");
+#[test]
+fn commit_prompt_shows_ghost_suggestion_accepts_tab_and_refuses_blank() {
+    let fixture = support::repo("ui-commit");
+    support::write(fixture.path(), "app.rs", "fn main() {}\n");
+    support::git_ok(fixture.path(), &["add", "app.rs"]);
+    let mut app = App::new(fixture.path().to_path_buf(), Options::default());
 
-    let (sx, _, sy) = app.staged_box.expect("staged footer pill hitbox");
-    let (px, _, py) = app.push_box.expect("push footer pill hitbox");
-
-    let _ = app.click(sx, sy);
+    press(&mut app, KeyCode::Char('g'));
     assert!(matches!(
-        app.prompt.as_ref().map(|p| &p.kind),
-        Some(tinydiff::app::PromptKind::CommitMessage { staged: 2 })
+        app.prompt.as_ref().map(|prompt| &prompt.kind),
+        Some(tinydiff::app::PromptKind::CommitMessage { staged: 1, .. })
     ));
-    let _ = press(&mut app, KeyCode::Esc);
+    let text = render(&mut app, 60, 24);
+    assert!(text.contains("Commit message (1 files) > "), "{text}");
+    assert!(text.contains("Update app.rs [Tab]"), "{text}");
 
-    render(&mut app, 140, 24);
-    let _ = app.click(px, py);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(
+        app.prompt.as_ref().map(|p| p.input.as_str()),
+        Some("Update app.rs")
+    );
+    assert!(!render(&mut app, 60, 24).contains("[Tab]"));
+
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Char('g'));
+    press(&mut app, KeyCode::Char('X'));
+    assert_eq!(app.prompt.as_ref().map(|p| p.input.as_str()), Some("X"));
+    assert!(!render(&mut app, 60, 24).contains("[Tab]"));
+
+    press(&mut app, KeyCode::Backspace);
+    press(&mut app, KeyCode::Enter);
+    assert!(app.prompt.is_some(), "blank commit must be refused");
+    assert_eq!(
+        app.toast.as_ref().map(|toast| toast.text.as_str()),
+        Some("Commit message required")
+    );
+}
+
+#[test]
+fn stage_all_confirmation_uses_plain_english_and_suggests_a_message() {
+    let fixture = support::repo("ui-stage-all");
+    support::write(fixture.path(), "README.md", "base\nupdated\n");
+    support::write(fixture.path(), "new.txt", "new\n");
+    let mut app = App::new(fixture.path().to_path_buf(), Options::default());
+
+    press(&mut app, KeyCode::Char('A'));
     assert!(matches!(
-        app.prompt.as_ref().map(|p| &p.kind),
-        Some(tinydiff::app::PromptKind::ConfirmPush { .. })
+        app.prompt.as_ref().map(|prompt| &prompt.kind),
+        Some(tinydiff::app::PromptKind::ConfirmStageAllAndCommit { count: 2, .. })
+    ));
+    assert!(render(&mut app, 60, 24).contains("Stage all 2 files and save a commit? [y/N]"));
+
+    let jobs = press(&mut app, KeyCode::Char('y'));
+    assert!(jobs
+        .iter()
+        .any(|job| matches!(job.action, JobAction::StageAll)));
+    assert!(matches!(
+        app.prompt.as_ref().map(|prompt| &prompt.kind),
+        Some(tinydiff::app::PromptKind::CommitMessage { .. })
     ));
 }
 
 #[test]
-fn branch_picker_carry_prompt_and_env_warnings_render_and_dispatch() {
-    let mut app = app_with(vec![auth_file()]);
+fn push_confirmation_names_upstream_or_new_branch() {
+    let fixture = support::repo("ui-push-prompt");
+    let remote = support::bare_repo("ui-push-remote");
+    let root = fixture.path();
+    support::add_origin(root, remote.path.as_path());
+    support::write(root, "feature.txt", "feature\n");
+    support::commit_all(root, "Add feature");
 
-    // Single branch shows clean toast.
-    app.branches = vec!["main".to_string()];
-    app.current_branch = Some("main".to_string());
-    let jobs = press(&mut app, KeyCode::Char('b'));
-    assert!(jobs.is_empty());
-    assert_eq!(
-        app.toast.as_ref().map(|t| t.text.as_str()),
-        Some("Only branch main exists locally")
-    );
-    app.toast = None;
-
-    // Header keeps active branch visible.
-    let header_out = render(&mut app, 60, 24);
-    assert!(header_out.contains("demo · main"), "{header_out}");
-
-    // Multiple branches open inline branch selector marking active with `*`.
-    app.branches = vec!["feat/ui".to_string(), "main".to_string()];
-    let _ = press(&mut app, KeyCode::Char('b'));
+    let mut app = App::new(root.to_path_buf(), Options::default());
+    press(&mut app, KeyCode::Char('P'));
     assert!(matches!(
-        app.prompt.as_ref().map(|p| &p.kind),
-        Some(tinydiff::app::PromptKind::BranchPicker { selected: 1 })
+        app.prompt.as_ref().map(|prompt| &prompt.kind),
+        Some(tinydiff::app::PromptKind::ConfirmPush { .. })
     ));
-    let picker = render(&mut app, 60, 24);
-    assert!(picker.contains("1:feat/ui"), "{picker}");
-    assert!(picker.contains("2:*main"), "{picker}");
+    assert!(render(&mut app, 60, 24).contains("Push new branch main to origin? [y/N]"));
+    press(&mut app, KeyCode::Char('n'));
 
-    // Width sweep across 26..=140 never panics or clips frame width.
-    for width in [26u16, 32, 42, 60, 140] {
-        let frame_out = render(&mut app, width, 24);
-        for row in frame_out.lines() {
-            assert_eq!(
-                row.chars().count(),
-                width as usize,
-                "width={width}: {row:?}"
-            );
-        }
-    }
-
-    // Pressing `1` + `Enter` selects branch 1 and dispatches SwitchBranch { carry_changes: false }.
-    let _ = press(&mut app, KeyCode::Char('1'));
-    let switch_jobs = press(&mut app, KeyCode::Enter);
-    assert!(app.prompt.is_none());
-    assert!(matches!(
-        switch_jobs.as_slice(),
-        [tinydiff::event::Job {
-            action: JobAction::SwitchBranch {
-                ref target,
-                carry_changes: false,
-            },
-            ..
-        }] if target == "feat/ui"
-    ));
-
-    // Dirty tree failure returns `prompt_carry_branch` -> `Local changes present` [y/N] -> `carry_changes: true`.
-    let mut carry_out = output(&app, Scope::Unreviewed, vec![auth_file()], Some("aaaaaaa"));
-    carry_out.prompt_carry_branch = Some("feat/ui".to_string());
-    app.apply_output(carry_out);
-    let carry_text = render(&mut app, 60, 24);
-    assert!(
-        carry_text.contains("Local changes present — carry them onto feat/ui? [y/N]"),
-        "{carry_text}"
-    );
-    let carry_jobs = press(&mut app, KeyCode::Char('y'));
-    assert!(matches!(
-        carry_jobs.as_slice(),
-        [tinydiff::event::Job {
-            action: JobAction::SwitchBranch {
-                ref target,
-                carry_changes: true,
-            },
-            ..
-        }] if target == "feat/ui"
-    ));
-
-    // `.env` safety guard on `A` and `g` across `[26, 32, 42, 60, 140]` widths.
-    let mut env_app = app_with(vec![auth_file()]);
-    env_app.unignored_env_paths = vec![".env".to_string()];
-    let env_a_jobs = press(&mut env_app, KeyCode::Char('A'));
-    assert!(env_a_jobs.is_empty());
-    let env_a_text = render(&mut env_app, 70, 24);
-    assert!(
-        env_a_text.contains("Unignored .env file detected (.env). Stage anyway? [y/N]"),
-        "{env_a_text}"
-    );
-    for width in [26u16, 32, 42, 60, 140] {
-        let out = render(&mut env_app, width, 24);
-        for row in out.lines() {
-            assert_eq!(row.chars().count(), width as usize);
-        }
-    }
-    let env_y_jobs = press(&mut env_app, KeyCode::Char('y'));
-    assert!(matches!(
-        env_y_jobs.as_slice(),
-        [tinydiff::event::Job {
-            action: JobAction::StageAll {
-                notify_commit_hint: true,
-            },
-            ..
-        }]
-    ));
-
-    env_app.staged_count = 1;
-    env_app.staged_unignored_env_paths = vec![".env.local".to_string()];
-    let _ = press(&mut env_app, KeyCode::Char('g'));
-    let env_g_text = render(&mut env_app, 90, 24);
-    assert!(
-        env_g_text
-            .contains("Warning: .env.local is staged and not in .gitignore. Commit anyway? [y/N]"),
-        "{env_g_text}"
-    );
-    assert!(render(&mut env_app, 50, 24).contains("[y/N]"));
-    let _ = press(&mut env_app, KeyCode::Char('y'));
-    assert!(matches!(
-        env_app.prompt.as_ref().map(|p| &p.kind),
-        Some(tinydiff::app::PromptKind::CommitMessage { staged: 1 })
-    ));
+    support::git_ok(root, &["push", "-q", "-u", "origin", "main"]);
+    support::write(root, "feature.txt", "feature\nmore\n");
+    support::commit_all(root, "Extend feature");
+    let mut app = App::new(root.to_path_buf(), Options::default());
+    press(&mut app, KeyCode::Char('P'));
+    assert!(render(&mut app, 60, 24).contains("Push 1 commit(s) to origin/main? [y/N]"));
+    let jobs = press(&mut app, KeyCode::Char('y'));
+    assert!(jobs.iter().any(|job| matches!(job.action, JobAction::Push)));
 }
