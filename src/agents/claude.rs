@@ -10,11 +10,12 @@ use super::{
     AgentError, HookSpec, InstallReport, StdoutProtocol, VerifyStatus,
 };
 
-const EVENTS: [&str; 4] = [
+const EVENTS: [&str; 5] = [
     "SessionStart",
     "CwdChanged",
     "UserPromptSubmit",
     "SessionEnd",
+    "PreToolUse",
 ];
 
 pub struct Claude;
@@ -41,6 +42,11 @@ fn specs() -> Vec<HookSpec> {
             .name("tinydiff")
             .timeout(5)
             .with_command_windows(),
+        HookSpec::new("PreToolUse", "cwd")
+            .matcher("Bash")
+            .name("tinydiff-guard")
+            .timeout(5)
+            .guard_push(),
     ]
 }
 

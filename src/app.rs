@@ -11,7 +11,7 @@ use ratatui::crossterm::event::{
 use crate::checkpoint;
 use crate::clipboard;
 use crate::event::{Event, Job, JobAction, JobOutput};
-use crate::git::{DiffLine, FileChange, Hunk, Scope};
+use crate::git::{suggest_commit_message, DiffLine, FileChange, Hunk, PushTarget, Repo, Scope};
 use crate::patch::hunk_patch;
 use crate::session::{self, Focus, Session};
 
@@ -89,9 +89,31 @@ impl Toast {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PromptKind {
     Note,
-    ReviewComment { file: usize, hunk: usize },
-    ConfirmRevert { file: usize, hunk: usize },
-    ConfirmRollback { short_oid: String },
+    ReviewComment {
+        file: usize,
+        hunk: usize,
+    },
+    ConfirmRevert {
+        file: usize,
+        hunk: usize,
+    },
+    ConfirmRollback {
+        short_oid: String,
+    },
+    /// `g`: commit message with an offline ghost suggestion.
+    CommitMessage {
+        staged: usize,
+        suggestion: String,
+    },
+    /// `A`: confirm stage-all before opening the commit prompt.
+    ConfirmStageAllAndCommit {
+        count: usize,
+        suggestion: String,
+    },
+    /// `P`: confirm the resolved remote/branch before pushing.
+    ConfirmPush {
+        target: PushTarget,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,6 +184,12 @@ pub struct App {
     pub scope_boxes: Vec<(u16, u16, u16, Scope)>,
     /// Footer `?` hit box: `(left, right, y)`.
     pub help_box: Option<(u16, u16, u16)>,
+    /// Row 2 push-lock pill hit box: `(left, right, y)`.
+    pub lock_box: Option<(u16, u16, u16)>,
+    /// Footer `N staged · g commit` hit box.
+    pub staged_box: Option<(u16, u16, u16)>,
+    /// Footer `↑N · P push` hit box.
+    pub push_box: Option<(u16, u16, u16)>,
     /// Whether the compact in-app key guide is visible.
     pub help_open: bool,
     pub width_limit: Option<u16>,
@@ -182,6 +210,12 @@ pub struct App {
     pub committed: Option<String>,
     pub prompt: Option<Prompt>,
     pub undo_len: usize,
+    /// Per-repository Push Lock state, mirrored from the marker file.
+    pub push_locked: bool,
+    pub staged_count: usize,
+    pub unstaged_count: usize,
+    pub ahead_count: usize,
+    pub push_target: Option<Result<PushTarget, String>>,
     pub turn_rollback_stack: Vec<crate::checkpoint::Checkpoint>,
     pub review_queue: crate::review::ReviewQueue,
     pub quit: bool,
@@ -219,6 +253,7 @@ pub struct App {
 
 impl App {
     pub fn new(root: PathBuf, options: Options) -> Self {
+        let push_locked = crate::push_lock::is_push_locked(&root);
         let agent = std::env::var("TINYDIFF_AGENT")
             .ok()
             .map(|value| value.trim().to_string())
@@ -242,6 +277,9 @@ impl App {
             tab_boxes: Vec::new(),
             scope_boxes: Vec::new(),
             help_box: None,
+            lock_box: None,
+            staged_box: None,
+            push_box: None,
             help_open: false,
             width_limit: options.width,
             scope: options.scope,
@@ -261,6 +299,11 @@ impl App {
             committed: None,
             prompt: None,
             undo_len: 0,
+            push_locked,
+            staged_count: 0,
+            unstaged_count: 0,
+            ahead_count: 0,
+            push_target: None,
             turn_rollback_stack: Vec::new(),
             review_queue: crate::review::ReviewQueue::new(),
             quit: false,
@@ -470,6 +513,23 @@ impl App {
                 self.help_open = true;
                 self.dirty = true;
                 return Vec::new();
+            }
+        }
+        if let Some((left, right, row)) = self.lock_box {
+            if y == row && x >= left && x < right {
+                self.toggle_push_lock();
+                return Vec::new();
+            }
+        }
+        if let Some((left, right, row)) = self.staged_box {
+            if y == row && x >= left && x < right {
+                self.open_commit_prompt();
+                return Vec::new();
+            }
+        }
+        if let Some((left, right, row)) = self.push_box {
+            if y == row && x >= left && x < right {
+                return self.open_push_prompt();
             }
         }
         if let Some(index) = self
@@ -862,6 +922,10 @@ impl App {
             KeyCode::Enter => self.activate(),
             KeyCode::Tab => self.cycle_scope(jobs),
             KeyCode::Char('a') => self.start_stage(jobs),
+            KeyCode::Char('A') => self.start_stage_all(),
+            KeyCode::Char('g') => self.open_commit_prompt(),
+            KeyCode::Char('P') => jobs.extend(self.open_push_prompt()),
+            KeyCode::Char('L') => self.toggle_push_lock(),
             KeyCode::Char('x') => self.start_revert(),
             KeyCode::Char('s') => self.save_turn_checkpoint(jobs),
             KeyCode::Char('u') => self.on_undo_key(jobs),
@@ -958,6 +1022,107 @@ impl App {
                 hunk,
             },
         });
+    }
+
+    fn available_unstaged_count(&self) -> usize {
+        Repo::open(&self.root)
+            .and_then(|repo| repo.changes(Scope::Unreviewed))
+            .map(|changes| changes.len())
+            .unwrap_or(self.unstaged_count)
+    }
+
+    /// Path list used for offline commit-message suggestions.
+    fn visible_paths(&self) -> Vec<String> {
+        if !self.files.is_empty() {
+            return self.files.iter().map(|file| file.path.clone()).collect();
+        }
+        Repo::open(&self.root)
+            .and_then(|repo| repo.staged_paths())
+            .unwrap_or_default()
+    }
+
+    fn start_stage_all(&mut self) {
+        let count = self.available_unstaged_count();
+        if count == 0 {
+            self.toast("Nothing left to stage", false);
+            return;
+        }
+        let paths = self.visible_paths();
+        self.prompt = Some(Prompt {
+            kind: PromptKind::ConfirmStageAllAndCommit {
+                count,
+                suggestion: suggest_commit_message(&self.root, Some(&paths)),
+            },
+            input: String::new(),
+        });
+        self.dirty = true;
+    }
+
+    /// `g`: ask for a commit message once the index is known to be non-empty.
+    pub fn open_commit_prompt(&mut self) {
+        let staged = match Repo::open(&self.root).and_then(|repo| repo.staged_file_count()) {
+            Ok(count) => count,
+            Err(_) => self.staged_count,
+        };
+        if staged == 0 {
+            self.toast("Nothing to commit", false);
+            return;
+        }
+        self.staged_count = staged;
+        let paths = Repo::open(&self.root)
+            .and_then(|repo| repo.staged_paths())
+            .unwrap_or_default();
+        self.prompt = Some(Prompt {
+            kind: PromptKind::CommitMessage {
+                staged,
+                suggestion: suggest_commit_message(&self.root, Some(&paths)),
+            },
+            input: String::new(),
+        });
+        self.dirty = true;
+    }
+
+    /// `P`: resolve the destination, then ask for an explicit yes.
+    pub fn open_push_prompt(&mut self) -> Vec<Job> {
+        let target = match self.push_target.clone() {
+            Some(Ok(target)) => target,
+            Some(Err(error)) => {
+                self.toast(error, true);
+                return Vec::new();
+            }
+            None => match Repo::open(&self.root).and_then(|repo| repo.push_preview()) {
+                Ok(target) => target,
+                Err(error) => {
+                    self.toast(error.friendly(), true);
+                    return Vec::new();
+                }
+            },
+        };
+        self.push_target = Some(Ok(target.clone()));
+        self.prompt = Some(Prompt {
+            kind: PromptKind::ConfirmPush { target },
+            input: String::new(),
+        });
+        self.dirty = true;
+        Vec::new()
+    }
+
+    /// `L`: flip the marker and the managed pre-push hook for this repository.
+    pub fn toggle_push_lock(&mut self) {
+        match crate::push_lock::toggle_push_lock(&self.root) {
+            Ok((locked, _status)) => {
+                self.push_locked = locked;
+                self.toast(
+                    if locked {
+                        "Push locked — AI blocked (P still pushes)"
+                    } else {
+                        "Push unlocked"
+                    },
+                    false,
+                );
+            }
+            Err(error) => self.toast(error.to_string(), true),
+        }
     }
 
     fn start_revert(&mut self) {
@@ -1116,7 +1281,7 @@ impl App {
             return;
         };
         let mut keep = true;
-        match prompt.kind {
+        match prompt.kind.clone() {
             PromptKind::Note => match key.code {
                 KeyCode::Esc => keep = false,
                 KeyCode::Enter => {
@@ -1159,6 +1324,69 @@ impl App {
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
                     keep = false;
                     self.perform_roll_back(short_oid.clone(), jobs);
+                }
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
+                _ => {}
+            },
+            PromptKind::CommitMessage {
+                staged: _,
+                ref suggestion,
+            } => match key.code {
+                KeyCode::Esc => keep = false,
+                KeyCode::Tab | KeyCode::Right if prompt.input.is_empty() => {
+                    prompt.input = suggestion.clone();
+                }
+                KeyCode::Enter => {
+                    let message = prompt.input.trim().to_string();
+                    if message.is_empty() {
+                        self.toast("Commit message required", true);
+                    } else {
+                        keep = false;
+                        jobs.push(Job {
+                            root: self.root.clone(),
+                            scope: self.scope,
+                            action: JobAction::Commit { message },
+                        });
+                    }
+                }
+                KeyCode::Backspace => {
+                    prompt.input.pop();
+                }
+                KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    prompt.input.push(ch);
+                }
+                _ => {}
+            },
+            PromptKind::ConfirmStageAllAndCommit {
+                count,
+                ref suggestion,
+            } => match key.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    keep = false;
+                    jobs.push(Job {
+                        root: self.root.clone(),
+                        scope: self.scope,
+                        action: JobAction::StageAll,
+                    });
+                    self.prompt = Some(Prompt {
+                        kind: PromptKind::CommitMessage {
+                            staged: count,
+                            suggestion: suggestion.clone(),
+                        },
+                        input: String::new(),
+                    });
+                }
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
+                _ => {}
+            },
+            PromptKind::ConfirmPush { .. } => match key.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    keep = false;
+                    jobs.push(Job {
+                        root: self.root.clone(),
+                        scope: self.scope,
+                        action: JobAction::Push,
+                    });
                 }
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
                 _ => {}
@@ -1331,6 +1559,10 @@ impl App {
         self.pending = false;
         self.last_refresh = Instant::now();
         self.undo_len = output.undo_len;
+        self.staged_count = output.staged_count;
+        self.unstaged_count = output.unstaged_count;
+        self.ahead_count = output.ahead_count;
+        self.push_target = output.push_target;
         if let Some(error) = output.error {
             self.toast(error, true);
         } else if let Some(message) = output.message {
@@ -1597,6 +1829,14 @@ impl App {
         self.head_changed_at = None;
         self.committed = None;
         self.flash = None;
+        self.push_locked = crate::push_lock::is_push_locked(&self.root);
+        self.staged_count = 0;
+        self.unstaged_count = 0;
+        self.ahead_count = 0;
+        self.push_target = None;
+        self.lock_box = None;
+        self.staged_box = None;
+        self.push_box = None;
         self.pending = false;
         self.needs_refresh = false;
         self.dirty = true;

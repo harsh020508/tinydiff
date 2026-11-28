@@ -18,6 +18,7 @@ pub mod git;
 pub mod highlight;
 pub mod launcher;
 pub mod patch;
+pub mod push_lock;
 pub mod review;
 pub mod session;
 pub mod signal;

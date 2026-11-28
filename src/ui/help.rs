@@ -12,12 +12,14 @@ use ratatui::Frame;
 
 use crate::app::App;
 
-/// The five help groups, in display order.
-pub const GROUPS: [&str; 5] = [
+/// Plain-English help groups, in display order.
+pub const GROUPS: [&str; 7] = [
     "Navigate & Click",
-    "Review: a accept · x revert · u undo",
-    "Turn & Checkpoints: Tab · s · R",
-    "Feedback: m note · S send",
+    "Review: a keep change · x undo change · u undo last action",
+    "Keep all: A keep all",
+    "Turn: s save checkpoint · R undo turn",
+    "Notes to AI: m note · S send",
+    "Git: g commit · P push · L push lock",
     "Layout: [ ] · w · z · q",
 ];
 
@@ -160,12 +162,30 @@ mod tests {
             GROUPS,
             [
                 "Navigate & Click",
-                "Review: a accept · x revert · u undo",
-                "Turn & Checkpoints: Tab · s · R",
-                "Feedback: m note · S send",
+                "Review: a keep change · x undo change · u undo last action",
+                "Keep all: A keep all",
+                "Turn: s save checkpoint · R undo turn",
+                "Notes to AI: m note · S send",
+                "Git: g commit · P push · L push lock",
                 "Layout: [ ] · w · z · q",
             ]
         );
+        let joined = GROUPS.join(" ");
+        for action in [
+            "a keep change",
+            "A keep all",
+            "x undo change",
+            "u undo last action",
+            "R undo turn",
+            "s save checkpoint",
+            "m note",
+            "S send",
+            "g commit",
+            "P push",
+            "L push lock",
+        ] {
+            assert!(joined.contains(action), "missing help action: {action}");
+        }
     }
 
     #[test]

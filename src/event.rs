@@ -14,7 +14,7 @@ use ratatui::crossterm::event::{self, Event as TerminalEvent, KeyEvent, MouseEve
 use ratatui::DefaultTerminal;
 
 use crate::app::App;
-use crate::git::{FileChange, Repo, Scope};
+use crate::git::{FileChange, PushTarget, Repo, Scope};
 use crate::patch::{revert_hunk, stage_hunk, undo_last, UndoStack};
 use crate::ui;
 use crate::watcher::{self, FocusWatch};
@@ -55,9 +55,18 @@ pub enum JobAction {
         hunk: usize,
     },
     Undo,
+    /// `A`: stage every tracked and untracked change.
+    StageAll,
+    /// `g`: commit the current index.
+    Commit {
+        message: String,
+    },
+    /// `P`: push after an explicit confirmation.
+    Push,
 }
 
 /// Result of a refresh or review action, already rescanned for the UI.
+#[derive(Debug)]
 pub struct JobOutput {
     pub root: PathBuf,
     pub scope: Scope,
@@ -67,6 +76,14 @@ pub struct JobOutput {
     pub error: Option<String>,
     pub undo_len: usize,
     pub unreviewed_dirty: bool,
+    /// Index size for the `N staged · g commit` footer pill.
+    pub staged_count: usize,
+    /// Unstaged file count used by `A`.
+    pub unstaged_count: usize,
+    /// Commits waiting to be pushed.
+    pub ahead_count: usize,
+    /// Resolved push destination, or a friendly reason it is unavailable.
+    pub push_target: Option<Result<PushTarget, String>>,
 }
 
 /// Run the rail until `q`/`Ctrl+C`.
@@ -195,6 +212,10 @@ fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>) {
                     error: Some(error),
                     undo_len: undo.len(),
                     unreviewed_dirty: false,
+                    staged_count: 0,
+                    unstaged_count: 0,
+                    ahead_count: 0,
+                    push_target: None,
                 };
                 if events.send(Event::Job(Box::new(output))).is_err() {
                     break;
@@ -205,6 +226,7 @@ fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>) {
 
         let mut message = None;
         let mut error = None;
+        let mut pushed_label = None;
         match &job.action {
             JobAction::Refresh => {}
             JobAction::Stage { change, hunk } => match stage_hunk(&repository, change, *hunk) {
@@ -219,13 +241,7 @@ fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>) {
             },
             JobAction::Revert { change, hunk } => {
                 match revert_hunk(&repository, change, *hunk, &mut undo) {
-                    Ok(applied) => {
-                        message = Some(format!(
-                            "reverted hunk {} · {} (u to undo)",
-                            applied.hunk_index + 1,
-                            applied.path
-                        ));
-                    }
+                    Ok(_) => message = Some("Reverted change — press u to undo".to_string()),
                     Err(err) => error = Some(err.to_string()),
                 }
             }
@@ -233,6 +249,27 @@ fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>) {
                 Ok(Some(action)) => message = Some(format!("restored {}", action.path)),
                 Ok(None) => message = Some("nothing to undo".to_string()),
                 Err(err) => error = Some(err.to_string()),
+            },
+            JobAction::StageAll => match repository.stage_all() {
+                Ok(0) => message = Some("Nothing left to stage".to_string()),
+                Ok(count) => message = Some(format!("Staged {count} files — press g to commit")),
+                Err(err) => error = Some(err.friendly()),
+            },
+            JobAction::Commit {
+                message: commit_message,
+            } => match repository.commit_staged(commit_message) {
+                Ok(short_oid) => message = Some(format!("Committed {short_oid} — press P to push")),
+                Err(err) => error = Some(err.friendly()),
+            },
+            JobAction::Push => match repository.push_preview() {
+                Ok(target) => {
+                    pushed_label = Some(target.label());
+                    match repository.push_current() {
+                        Ok(text) => message = Some(text),
+                        Err(err) => error = Some(err.friendly()),
+                    }
+                }
+                Err(err) => error = Some(err.friendly()),
             },
         }
 
@@ -243,6 +280,16 @@ fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>) {
                 .map(|files| !files.is_empty())
                 .unwrap_or(false);
         let head = repository.head_oid().ok().flatten();
+        let unstaged_count = repository
+            .changes(Scope::Unreviewed)
+            .map(|files| files.len())
+            .unwrap_or(0);
+        let staged_count = repository.staged_file_count().unwrap_or(0);
+        let push_target = repository.push_preview().map_err(|err| err.friendly());
+        let ahead_count = push_target.as_ref().map(|target| target.ahead).unwrap_or(0);
+        if let (Some(label), Ok(_)) = (pushed_label, &push_target) {
+            message = Some(format!("Pushed to {label}"));
+        }
         let output = JobOutput {
             root: job.root,
             scope: job.scope,
@@ -252,6 +299,10 @@ fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>) {
             error,
             undo_len: undo.len(),
             unreviewed_dirty,
+            staged_count,
+            unstaged_count,
+            ahead_count,
+            push_target: Some(push_target),
         };
         if events.send(Event::Job(Box::new(output))).is_err() {
             break;
