@@ -38,7 +38,12 @@ fn session(home: &std::path::Path) -> Session {
     )
 }
 
-fn request(agent: &str, event: SignalEvent, home: &std::path::Path, cwd: &std::path::Path) -> SignalRequest {
+fn request(
+    agent: &str,
+    event: SignalEvent,
+    home: &std::path::Path,
+    cwd: &std::path::Path,
+) -> SignalRequest {
     SignalRequest {
         agent: agent.to_string(),
         event,
@@ -69,7 +74,10 @@ fn launch_event_clears_dismissal_and_spawns_rail() {
     let launch_req = request("opencode", SignalEvent::Launch, &home, &root);
     let launch_result = signal::execute(&launch_req);
     assert_ne!(launch_result.action, SignalAction::Dismissed);
-    assert!(!session::dismissal_active(&session, &root.to_string_lossy()));
+    assert!(!session::dismissal_active(
+        &session,
+        &root.to_string_lossy()
+    ));
 
     // 4. Focus was written with correct agent
     let focus = session::read_focus(&session).expect("focus written");
@@ -88,7 +96,7 @@ fn session_id_propagates_through_focus() {
     // 1. Launch with session_id via stdin JSON
     let mut req = request("claude", SignalEvent::Start, &home, &root);
     req.stdin = r#"{"session_id":"session-abc-123","cwd":"."}"#.to_string();
-    
+
     let result = signal::execute(&req);
     assert!(matches!(
         result.action,
@@ -165,10 +173,10 @@ fn agent_wrappers_detect_directory_arguments() {
     // The shell wrappers should resolve directory arguments
     // Test that we can handle `opencode ../subproject` by detecting the dir
     let mut req = request("copilot", SignalEvent::Launch, &home, &root);
-    
+
     // Simulate the wrapper already resolved the directory
     req.cwd = root.clone();
-    
+
     let result = signal::execute(&req);
     assert!(matches!(
         result.action,
