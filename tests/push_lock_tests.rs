@@ -161,7 +161,7 @@ fn prepush_hook_blocks_raw_push_but_allows_confirmed_rail_push() {
     let fixture = support::repo("hook-push");
     let remote = support::bare_repo("hook-push-remote");
     let root = fixture.path();
-    support::add_origin(root, remote.path());
+    support::add_origin(root, &remote.path);
     support::write(root, "feature.txt", "feature\n");
     support::commit_all(root, "Add feature");
     set_push_lock(root, true).unwrap();
@@ -188,7 +188,7 @@ fn prepush_hook_blocks_raw_push_but_allows_confirmed_rail_push() {
         String::from_utf8_lossy(&allowed.stderr)
     );
     assert_eq!(
-        support::remote_head(remote.path(), "main"),
+        support::remote_head(&remote.path, "main"),
         support::head_full(root)
     );
 }
