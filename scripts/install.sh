@@ -1,14 +1,14 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # tinydiff one-line installer for macOS and Linux.
 #
-#   curl -fsSL https://raw.githubusercontent.com/harsh020508/tinydiff/main/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/harsh020508/tinydiff/main/scripts/install.sh | sh
 #
 # Overrides:
 #   TINYDIFF_VERSION=v0.1.0     install a specific release
 #   TINYDIFF_INSTALL_DIR=...    install somewhere other than ~/.local/bin
 #   TINYDIFF_REPO=owner/repo    use a fork
 
-set -euo pipefail
+set -eu
 
 REPO="${TINYDIFF_REPO:-harsh020508/tinydiff}"
 VERSION="${TINYDIFF_VERSION:-latest}"
@@ -85,4 +85,6 @@ case ":$PATH:" in
   *":$INSTALL_DIR:"*) ;;
   *) info "add it to PATH: export PATH=\"$INSTALL_DIR:\$PATH\"" ;;
 esac
-info "next: open your agent, then run 'tinydiff setup' to enable auto-open"
+info "configuring detected agents"
+"$INSTALL_DIR/tinydiff" setup || info "setup skipped; run 'tinydiff setup' after installing an agent"
+info "run your agent in a supported terminal; the rail opens automatically"

@@ -54,9 +54,17 @@ try {
     Write-Info "installed tinydiff to $exe"
     $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
     if (($userPath -split ";") -notcontains $InstallDir) {
-        Write-Info ('add it to PATH: setx PATH "{0};%PATH%"' -f $InstallDir)
+        $newPath = if ([string]::IsNullOrEmpty($userPath)) { $InstallDir } else { "$InstallDir;$userPath" }
+        [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
+        $env:Path = "$InstallDir;$env:Path"
+        Write-Info "added $InstallDir to the user PATH (restart your terminal)"
     }
-    Write-Info "next: open your agent, then run 'tinydiff setup' to enable auto-open"
+    Write-Info "configuring detected agents"
+    & $exe setup
+    if ($LASTEXITCODE -ne 0) {
+        Write-Info "setup skipped; run 'tinydiff setup' after installing an agent"
+    }
+    Write-Info "run your agent in a supported terminal; the rail opens automatically"
 }
 finally {
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp
