@@ -92,6 +92,9 @@ pub enum PromptKind {
     ReviewComment { file: usize, hunk: usize },
     ConfirmRevert { file: usize, hunk: usize },
     ConfirmRollback { short_oid: String },
+    CommitMessage { staged: usize },
+    ConfirmStageAllAndCommit { count: usize },
+    ConfirmPush { target: crate::git::PushTarget },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,6 +185,14 @@ pub struct App {
     pub committed: Option<String>,
     pub prompt: Option<Prompt>,
     pub undo_len: usize,
+    pub staged_count: usize,
+    pub unstaged_count: usize,
+    pub ahead_count: usize,
+    pub push_target: Option<Result<crate::git::PushTarget, String>>,
+    /// Footer `N staged · g commit` pill hit box: `(left, right, y)`.
+    pub staged_box: Option<(u16, u16, u16)>,
+    /// Footer `↑N · P push` pill hit box: `(left, right, y)`.
+    pub push_box: Option<(u16, u16, u16)>,
     pub turn_rollback_stack: Vec<crate::checkpoint::Checkpoint>,
     pub review_queue: crate::review::ReviewQueue,
     pub quit: bool,
@@ -261,6 +272,12 @@ impl App {
             committed: None,
             prompt: None,
             undo_len: 0,
+            staged_count: 0,
+            unstaged_count: 0,
+            ahead_count: 0,
+            push_target: None,
+            staged_box: None,
+            push_box: None,
             turn_rollback_stack: Vec::new(),
             review_queue: crate::review::ReviewQueue::new(),
             quit: false,
@@ -470,6 +487,22 @@ impl App {
                 self.help_open = true;
                 self.dirty = true;
                 return Vec::new();
+            }
+        }
+        if let Some((left, right, row)) = self.staged_box {
+            if y == row && x >= left && x < right {
+                let mut jobs = Vec::new();
+                self.start_commit(&mut jobs);
+                self.dirty = true;
+                return jobs;
+            }
+        }
+        if let Some((left, right, row)) = self.push_box {
+            if y == row && x >= left && x < right {
+                let mut jobs = Vec::new();
+                self.start_push(&mut jobs);
+                self.dirty = true;
+                return jobs;
             }
         }
         if let Some(index) = self
@@ -862,6 +895,9 @@ impl App {
             KeyCode::Enter => self.activate(),
             KeyCode::Tab => self.cycle_scope(jobs),
             KeyCode::Char('a') => self.start_stage(jobs),
+            KeyCode::Char('A') => self.start_stage_all(jobs),
+            KeyCode::Char('g') => self.start_commit(jobs),
+            KeyCode::Char('P') => self.start_push(jobs),
             KeyCode::Char('x') => self.start_revert(),
             KeyCode::Char('s') => self.save_turn_checkpoint(jobs),
             KeyCode::Char('u') => self.on_undo_key(jobs),
@@ -936,6 +972,89 @@ impl App {
         self.committed = None;
         self.pan = 0;
         self.schedule_refresh(jobs);
+    }
+
+    fn available_unstaged_count(&self) -> usize {
+        if self.scope == Scope::Unreviewed {
+            self.files
+                .iter()
+                .filter(|file| !(file.hunks.is_empty() && file.path.starts_with(".tinydiff-")))
+                .count()
+                .max(self.unstaged_count)
+        } else {
+            self.unstaged_count
+        }
+    }
+
+    fn start_stage_all(&mut self, jobs: &mut Vec<Job>) {
+        if self.available_unstaged_count() == 0 {
+            self.toast("Nothing left to stage", false);
+            return;
+        }
+        jobs.push(Job {
+            root: self.root.clone(),
+            scope: self.scope,
+            action: JobAction::StageAll {
+                notify_commit_hint: true,
+            },
+        });
+    }
+
+    fn start_commit(&mut self, _jobs: &mut Vec<Job>) {
+        if self.staged_count > 0 {
+            self.prompt = Some(Prompt {
+                kind: PromptKind::CommitMessage {
+                    staged: self.staged_count,
+                },
+                input: String::new(),
+            });
+            return;
+        }
+        let unstaged = self.available_unstaged_count();
+        if unstaged > 0 {
+            self.prompt = Some(Prompt {
+                kind: PromptKind::ConfirmStageAllAndCommit { count: unstaged },
+                input: String::new(),
+            });
+        } else {
+            self.toast("Nothing to commit", false);
+        }
+    }
+
+    fn start_push(&mut self, jobs: &mut Vec<Job>) {
+        if let Some(Ok(target)) = &self.push_target {
+            if target.ahead_count.is_none() || target.ahead_count > Some(0) {
+                self.prompt = Some(Prompt {
+                    kind: PromptKind::ConfirmPush {
+                        target: target.clone(),
+                    },
+                    input: String::new(),
+                });
+                return;
+            }
+        }
+        jobs.push(Job {
+            root: self.root.clone(),
+            scope: self.scope,
+            action: JobAction::PushPreview,
+        });
+    }
+
+    fn open_push_prompt_from_target(&mut self) {
+        match self.push_target.clone() {
+            Some(Ok(target)) => {
+                if target.ahead_count == Some(0) {
+                    self.toast("Already up to date", false);
+                } else {
+                    self.prompt = Some(Prompt {
+                        kind: PromptKind::ConfirmPush { target },
+                        input: String::new(),
+                    });
+                }
+            }
+            Some(Err(err)) => self.toast(err, true),
+            None => self.toast("Unable to inspect remote tracking status", true),
+        }
     }
 
     fn start_stage(&mut self, jobs: &mut Vec<Job>) {
@@ -1163,6 +1282,64 @@ impl App {
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
                 _ => {}
             },
+            PromptKind::CommitMessage { .. } => match key.code {
+                KeyCode::Esc => keep = false,
+                KeyCode::Enter => {
+                    keep = false;
+                    let msg = prompt.input.trim().to_string();
+                    if msg.is_empty() {
+                        self.toast("Commit message cannot be empty", true);
+                    } else {
+                        jobs.push(Job {
+                            root: self.root.clone(),
+                            scope: self.scope,
+                            action: JobAction::Commit { message: msg },
+                        });
+                    }
+                }
+                KeyCode::Backspace => {
+                    prompt.input.pop();
+                }
+                KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    prompt.input.push(ch);
+                }
+                _ => {}
+            },
+            PromptKind::ConfirmStageAllAndCommit { count } => match key.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    jobs.push(Job {
+                        root: self.root.clone(),
+                        scope: self.scope,
+                        action: JobAction::StageAll {
+                            notify_commit_hint: false,
+                        },
+                    });
+                    self.prompt = Some(Prompt {
+                        kind: PromptKind::CommitMessage { staged: count },
+                        input: String::new(),
+                    });
+                    self.dirty = true;
+                    return;
+                }
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
+                _ => {}
+            },
+            PromptKind::ConfirmPush { ref target } => match key.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    keep = false;
+                    self.toast(
+                        format!("Pushing to {}/{}...", target.remote, target.branch),
+                        false,
+                    );
+                    jobs.push(Job {
+                        root: self.root.clone(),
+                        scope: self.scope,
+                        action: JobAction::Push,
+                    });
+                }
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
+                _ => {}
+            },
         }
         if keep {
             self.prompt = Some(prompt);
@@ -1331,10 +1508,16 @@ impl App {
         self.pending = false;
         self.last_refresh = Instant::now();
         self.undo_len = output.undo_len;
+        self.staged_count = output.staged_count;
+        self.unstaged_count = output.unstaged_count;
+        self.ahead_count = output.ahead_count;
+        self.push_target = output.push_target;
         if let Some(error) = output.error {
             self.toast(error, true);
         } else if let Some(message) = output.message {
             self.toast(message, false);
+        } else if output.open_push_prompt {
+            self.open_push_prompt_from_target();
         }
 
         let advanced = self.head.is_some() && output.head != self.head;
@@ -1597,6 +1780,12 @@ impl App {
         self.head_changed_at = None;
         self.committed = None;
         self.flash = None;
+        self.staged_count = 0;
+        self.unstaged_count = 0;
+        self.ahead_count = 0;
+        self.push_target = None;
+        self.staged_box = None;
+        self.push_box = None;
         self.pending = false;
         self.needs_refresh = false;
         self.dirty = true;

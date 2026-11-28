@@ -194,6 +194,8 @@ pub enum GitError {
     Spawn(io::Error),
     /// `git` exited non-zero.
     Git { args: Vec<String>, stderr: String },
+    /// User-facing validation or distilled command error message.
+    Message(String),
     /// Path is not inside a Git repository.
     NotARepo(PathBuf),
     /// I/O error reading a file.
@@ -207,10 +209,21 @@ impl fmt::Display for GitError {
             GitError::Git { args, stderr } => {
                 write!(f, "git {} failed: {}", args.join(" "), stderr.trim())
             }
+            GitError::Message(msg) => f.write_str(msg),
             GitError::NotARepo(path) => write!(f, "not a git repository: {}", path.display()),
             GitError::Io(err) => write!(f, "io error: {err}"),
         }
     }
+}
+
+/// Summary of the current branch and remote push target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushTarget {
+    pub branch: String,
+    pub remote: String,
+    /// `Some(n)` when an upstream tracking branch exists (`@{u}..HEAD`),
+    /// `None` for a new local branch without an upstream yet.
+    pub ahead_count: Option<usize>,
 }
 
 impl std::error::Error for GitError {}
@@ -233,6 +246,7 @@ impl Repo {
         let start = start.as_ref();
         let output = Command::new("git")
             .current_dir(start)
+            .env("GIT_TERMINAL_PROMPT", "0")
             .arg("-c")
             .arg("core.quotepath=false")
             .args(["rev-parse", "--show-toplevel"])
@@ -312,6 +326,7 @@ impl Repo {
         let mut command = Command::new("git");
         command
             .current_dir(&self.root)
+            .env("GIT_TERMINAL_PROMPT", "0")
             .arg("-c")
             .arg("core.quotepath=false")
             .args(args)
@@ -569,6 +584,143 @@ impl Repo {
                 None
             },
         }
+    }
+
+    /// Count files currently staged in the index.
+    pub fn staged_file_count(&self) -> Result<usize, GitError> {
+        let out = self.git(&["diff", "--cached", "--name-only"])?;
+        Ok(out.lines().filter(|line| !line.trim().is_empty()).count())
+    }
+
+    /// Count modified and untracked files not yet staged in the index.
+    pub fn unstaged_file_count(&self) -> Result<usize, GitError> {
+        let tracked = self.git(&["diff", "--name-only"])?;
+        let untracked = self.git(&["ls-files", "--others", "--exclude-standard"])?;
+        let tracked_count = tracked
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .count();
+        let untracked_count = untracked
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .count();
+        Ok(tracked_count + untracked_count)
+    }
+
+    /// Stage every working-tree change (`git add -A`) and return the staged file count.
+    pub fn stage_all(&self) -> Result<usize, GitError> {
+        self.git(&["add", "-A"])?;
+        self.staged_file_count()
+    }
+
+    /// Commit staged changes with `message`, returning the short commit hash.
+    pub fn commit_staged(&self, message: &str) -> Result<String, GitError> {
+        let trimmed = message.trim();
+        if trimmed.is_empty() {
+            return Err(GitError::Message(
+                "Commit message cannot be empty".to_string(),
+            ));
+        }
+        if self.staged_file_count()? == 0 {
+            return Err(GitError::Message(
+                "Nothing staged — press a or A first".to_string(),
+            ));
+        }
+        if let Err(err) = self.git(&["commit", "-m", trimmed]) {
+            return Err(distill_git_error(err));
+        }
+        let sha = self.git(&["rev-parse", "--short", "HEAD"])?;
+        Ok(sha.trim().to_string())
+    }
+
+    /// Resolve current branch, remote, and ahead count without touching the network.
+    pub fn push_preview(&self) -> Result<PushTarget, GitError> {
+        let branch = match self.git(&["symbolic-ref", "--quiet", "--short", "HEAD"]) {
+            Ok(name) => {
+                let name = name.trim().to_string();
+                if name.is_empty() {
+                    return Err(GitError::Message(
+                        "Detached HEAD — switch to a branch first".to_string(),
+                    ));
+                }
+                name
+            }
+            Err(_) => {
+                return Err(GitError::Message(
+                    "Detached HEAD — switch to a branch first".to_string(),
+                ));
+            }
+        };
+        if self.head_oid()?.is_none() {
+            return Err(GitError::Message(
+                "No commits yet — commit before pushing".to_string(),
+            ));
+        }
+
+        let configured_remote = self
+            .git(&["config", &format!("branch.{branch}.remote")])
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        if let Ok(upstream) =
+            self.git(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+        {
+            let upstream = upstream.trim();
+            let remote = configured_remote.unwrap_or_else(|| {
+                upstream
+                    .split('/')
+                    .next()
+                    .filter(|part| !part.is_empty())
+                    .unwrap_or("origin")
+                    .to_string()
+            });
+            let ahead_raw = self.git(&["rev-list", "--count", "@{u}..HEAD"])?;
+            let ahead = ahead_raw.trim().parse::<usize>().unwrap_or(0);
+            Ok(PushTarget {
+                branch,
+                remote,
+                ahead_count: Some(ahead),
+            })
+        } else {
+            let remote = configured_remote.unwrap_or_else(|| "origin".to_string());
+            Ok(PushTarget {
+                branch,
+                remote,
+                ahead_count: None,
+            })
+        }
+    }
+
+    /// Push the active branch non-interactively (never `--force`).
+    pub fn push_current(&self) -> Result<String, GitError> {
+        let target = self.push_preview()?;
+        let res = if target.ahead_count.is_some() {
+            self.git(&["push"])
+        } else {
+            self.git(&["push", "-u", &target.remote, &target.branch])
+        };
+        match res {
+            Ok(_) => Ok(format!("Pushed to {}/{}", target.remote, target.branch)),
+            Err(err) => Err(distill_git_error(err)),
+        }
+    }
+}
+
+fn first_error_line(stderr: &str) -> String {
+    stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("hint:"))
+        .or_else(|| stderr.lines().map(str::trim).find(|line| !line.is_empty()))
+        .unwrap_or("git command failed")
+        .to_string()
+}
+
+fn distill_git_error(err: GitError) -> GitError {
+    match err {
+        GitError::Git { stderr, .. } => GitError::Message(first_error_line(&stderr)),
+        other => other,
     }
 }
 

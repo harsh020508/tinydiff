@@ -131,6 +131,11 @@ fn output(app: &App, scope: Scope, files: Vec<FileChange>, head: Option<&str>) -
         error: None,
         undo_len: 0,
         unreviewed_dirty: false,
+        staged_count: 0,
+        unstaged_count: 0,
+        ahead_count: 0,
+        push_target: None,
+        open_push_prompt: false,
     }
 }
 
@@ -731,4 +736,180 @@ fn clean_tree_and_empty_turn_states_show_actionable_hints() {
         let _ = render(&mut clean, width, 24);
         let _ = render(&mut turn, width, 24);
     }
+}
+
+#[test]
+fn commit_flows_handle_staged_unstaged_and_clean_states() {
+    // Clean tree: both `A` and `g` toast cleanly.
+    let mut clean = app_with(Vec::new());
+    let jobs_a = press(&mut clean, KeyCode::Char('A'));
+    assert!(jobs_a.is_empty());
+    assert_eq!(
+        clean.toast.as_ref().map(|t| t.text.as_str()),
+        Some("Nothing left to stage")
+    );
+    let jobs_g = press(&mut clean, KeyCode::Char('g'));
+    assert!(jobs_g.is_empty());
+    assert_eq!(
+        clean.toast.as_ref().map(|t| t.text.as_str()),
+        Some("Nothing to commit")
+    );
+
+    // Unstaged file, 0 staged: `g` opens confirmation; `y` dispatches StageAll and transitions to Commit bar.
+    let mut unstaged = app_with(vec![auth_file()]);
+    let stage_jobs = press(&mut unstaged, KeyCode::Char('A'));
+    assert!(matches!(
+        stage_jobs.as_slice(),
+        [tinydiff::event::Job {
+            action: JobAction::StageAll {
+                notify_commit_hint: true
+            },
+            ..
+        }]
+    ));
+
+    let g_jobs = press(&mut unstaged, KeyCode::Char('g'));
+    assert!(g_jobs.is_empty());
+    assert!(matches!(
+        unstaged.prompt.as_ref().map(|p| &p.kind),
+        Some(tinydiff::app::PromptKind::ConfirmStageAllAndCommit { count: 1 })
+    ));
+    let confirm_text = render(&mut unstaged, 70, 24);
+    assert!(
+        confirm_text.contains("No hunks staged — stage all 1 file & commit? [y/N]"),
+        "{confirm_text}"
+    );
+
+    let y_jobs = press(&mut unstaged, KeyCode::Char('y'));
+    assert!(matches!(
+        y_jobs.as_slice(),
+        [tinydiff::event::Job {
+            action: JobAction::StageAll {
+                notify_commit_hint: false
+            },
+            ..
+        }]
+    ));
+    assert!(matches!(
+        unstaged.prompt.as_ref().map(|p| &p.kind),
+        Some(tinydiff::app::PromptKind::CommitMessage { staged: 1 })
+    ));
+    let commit_bar = render(&mut unstaged, 60, 24);
+    assert!(commit_bar.contains("Commit (1 staged) > "), "{commit_bar}");
+
+    for ch in "feat: ship".chars() {
+        let _ = press(&mut unstaged, KeyCode::Char(ch));
+    }
+    let commit_jobs = press(&mut unstaged, KeyCode::Enter);
+    assert!(unstaged.prompt.is_none());
+    assert!(matches!(
+        commit_jobs.as_slice(),
+        [tinydiff::event::Job {
+            action: JobAction::Commit { ref message },
+            ..
+        }] if message == "feat: ship"
+    ));
+
+    // Staged hunks present: `g` opens commit bar immediately.
+    let mut staged = app_with(vec![auth_file(), route_file()]);
+    staged.staged_count = 2;
+    let _ = press(&mut staged, KeyCode::Char('g'));
+    assert!(matches!(
+        staged.prompt.as_ref().map(|p| &p.kind),
+        Some(tinydiff::app::PromptKind::CommitMessage { staged: 2 })
+    ));
+    let bar = render(&mut staged, 60, 24);
+    assert!(bar.contains("Commit (2 staged) > "), "{bar}");
+}
+
+#[test]
+fn push_prompt_renders_preview_and_dispatches_on_confirm() {
+    let mut app = app_with(vec![auth_file()]);
+    app.ahead_count = 2;
+    app.push_target = Some(Ok(tinydiff::git::PushTarget {
+        branch: "main".to_string(),
+        remote: "origin".to_string(),
+        ahead_count: Some(2),
+    }));
+
+    let p_jobs = press(&mut app, KeyCode::Char('P'));
+    assert!(p_jobs.is_empty());
+    let prompt = render(&mut app, 60, 24);
+    assert!(
+        prompt.contains("Push 2 commits to origin/main? [y/N]"),
+        "{prompt}"
+    );
+
+    let y_jobs = press(&mut app, KeyCode::Char('y'));
+    assert!(matches!(
+        y_jobs.as_slice(),
+        [tinydiff::event::Job {
+            action: JobAction::Push,
+            ..
+        }]
+    ));
+    assert_eq!(
+        app.toast.as_ref().map(|t| t.text.as_str()),
+        Some("Pushing to origin/main...")
+    );
+
+    // New branch preview renders `[y/N]` without count.
+    let mut new_branch = app_with(Vec::new());
+    new_branch.push_target = Some(Ok(tinydiff::git::PushTarget {
+        branch: "feat/topic".to_string(),
+        remote: "origin".to_string(),
+        ahead_count: None,
+    }));
+    let _ = press(&mut new_branch, KeyCode::Char('P'));
+    let new_prompt = render(&mut new_branch, 60, 24);
+    assert!(
+        new_prompt.contains("Push new branch feat/topic to origin? [y/N]"),
+        "{new_prompt}"
+    );
+}
+
+#[test]
+fn staged_and_push_footer_pills_render_and_trigger_actions_across_widths() {
+    let mut app = app_with(vec![auth_file()]);
+    app.staged_count = 2;
+    app.ahead_count = 3;
+    app.push_target = Some(Ok(tinydiff::git::PushTarget {
+        branch: "main".to_string(),
+        remote: "origin".to_string(),
+        ahead_count: Some(3),
+    }));
+
+    for width in [26u16, 32, 42, 60, 140] {
+        let out = render(&mut app, width, 24);
+        for row in out.lines() {
+            assert_eq!(
+                row.chars().count(),
+                width as usize,
+                "width={width}: {row:?}"
+            );
+        }
+    }
+
+    let wide = render(&mut app, 140, 24);
+    assert!(wide.contains("2 staged"), "{wide}");
+    assert!(wide.contains("g commit"), "{wide}");
+    assert!(wide.contains("↑3"), "{wide}");
+    assert!(wide.contains("P push"), "{wide}");
+
+    let (sx, _, sy) = app.staged_box.expect("staged footer pill hitbox");
+    let (px, _, py) = app.push_box.expect("push footer pill hitbox");
+
+    let _ = app.click(sx, sy);
+    assert!(matches!(
+        app.prompt.as_ref().map(|p| &p.kind),
+        Some(tinydiff::app::PromptKind::CommitMessage { staged: 2 })
+    ));
+    let _ = press(&mut app, KeyCode::Esc);
+
+    render(&mut app, 140, 24);
+    let _ = app.click(px, py);
+    assert!(matches!(
+        app.prompt.as_ref().map(|p| &p.kind),
+        Some(tinydiff::app::PromptKind::ConfirmPush { .. })
+    ));
 }
