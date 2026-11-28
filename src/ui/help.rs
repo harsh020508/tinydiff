@@ -15,16 +15,17 @@ use crate::app::App;
 /// Plain-English keybinding groups shown when the overlay has room.
 pub const GROUPS: [&str; 5] = [
     "Review & Keep: a keep change · A keep all changes (mouse click/scroll)",
-    "Undo & Checkpoints: x undo change · u undo last revert/rollback · R undo AI turn · s save checkpoint",
+    "Undo & Checkpoints: x undo change · u undo revert/rollback · s snapshot Turn · R roll back to checkpoint",
     "Send Feedback to AI: m add note · M clear notes · S send notes to agent",
     "Commit, Push, Branch & Lock: g save commit (Tab accepts suggestion) · P push branch · b switch branch · L toggle AI push lock",
     "View & Help: Tab diff scope · [ ] resize rail · w wrap · z ticker · ? close help · q quit",
 ];
 
 /// Ultra-compact summary lines used only on very tight heights/widths (`< 40` cols).
-pub const COMPACT_GROUPS: [&str; 5] = [
+pub const COMPACT_GROUPS: [&str; 6] = [
     "Review: a/A keep",
-    "Undo: x/u · R turn · s",
+    "Undo: x hunk · u undo",
+    "Turn: s save snapshot · R roll back turn",
     "Notes: m/M · S send",
     "Git: g P b · L lock",
     "View: Tab [] w z ? q",
@@ -32,7 +33,7 @@ pub const COMPACT_GROUPS: [&str; 5] = [
 
 /// Always-visible bottom flow guide and common CLI commands.
 pub const BOTTOM: [&str; 2] = [
-    "Push flow: stage (a/A) -> g (Tab suggestion -> Enter) -> P (confirm y). Unignored .env warns on A/g; u undoes reverts/rollbacks.",
+    "Push flow: stage (a/A) -> g (Tab suggestion -> Enter) -> P (confirm y). Unignored .env warns on A/g; s/R snapshot & roll back turn (u undoes).",
     "CLI: tinydiff open · tinydiff doctor · tinydiff uninstall",
 ];
 
@@ -214,9 +215,9 @@ mod tests {
             "a keep change",
             "A keep all changes",
             "x undo change",
-            "u undo last revert/rollback",
-            "R undo AI turn",
-            "s save checkpoint",
+            "u undo revert/rollback",
+            "s snapshot Turn",
+            "R roll back to checkpoint",
             "m add note",
             "M clear notes",
             "S send notes to agent",
