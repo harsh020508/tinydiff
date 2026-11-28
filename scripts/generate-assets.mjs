@@ -71,6 +71,150 @@ const seeds = {
     number: 0xdbbc7f,
     type: 0x7fbbb3,
   },
+  githubLight: {
+    bg: 0xffffff,
+    panel: 0xf6f8fa,
+    active: 0xeaeef2,
+    border: 0xd0d7de,
+    text: 0x1f2328,
+    muted: 0x59636e,
+    accent: 0x0969da,
+    added: 0x1a7f37,
+    removed: 0xcf222e,
+    keyword: 0xcf222e,
+    string: 0x0a3069,
+    comment: 0x6e7781,
+    number: 0x0550ae,
+    type: 0x953800,
+  },
+  latte: {
+    bg: 0xeff1f5,
+    panel: 0xe6e9ef,
+    active: 0xdce0e8,
+    border: 0xccd0da,
+    text: 0x4c4f69,
+    muted: 0x8c8fa1,
+    accent: 0x8839ef,
+    added: 0x40a02b,
+    removed: 0xd20f39,
+    keyword: 0x8839ef,
+    string: 0x40a02b,
+    comment: 0x9ca0b0,
+    number: 0xfe640b,
+    type: 0x1e66f5,
+  },
+  nord: {
+    bg: 0x2e3440,
+    panel: 0x292e39,
+    active: 0x3b4252,
+    border: 0x434c5e,
+    text: 0xd8dee9,
+    muted: 0x7f8a9f,
+    accent: 0x88c0d0,
+    added: 0xa3be8c,
+    removed: 0xbf616a,
+    keyword: 0x81a1c1,
+    string: 0xa3be8c,
+    comment: 0x616e88,
+    number: 0xb48ead,
+    type: 0x8fbcbb,
+  },
+  githubDark: {
+    bg: 0x0d1117,
+    panel: 0x161b22,
+    active: 0x21262d,
+    border: 0x30363d,
+    text: 0xe6edf3,
+    muted: 0x8b949e,
+    accent: 0x58a6ff,
+    added: 0x3fb950,
+    removed: 0xf85149,
+    keyword: 0xff7b72,
+    string: 0xa5d6ff,
+    comment: 0x8b949e,
+    number: 0x79c0ff,
+    type: 0xffa657,
+  },
+  mocha: {
+    bg: 0x1e1e2e,
+    panel: 0x181825,
+    active: 0x313244,
+    border: 0x313244,
+    text: 0xcdd6f4,
+    muted: 0x7f849c,
+    accent: 0xcba6f7,
+    added: 0xa6e3a1,
+    removed: 0xf38ba8,
+    keyword: 0xcba6f7,
+    string: 0xa6e3a1,
+    comment: 0x6c7086,
+    number: 0xfab387,
+    type: 0x89b4fa,
+  },
+  dracula: {
+    bg: 0x282a36,
+    panel: 0x21222c,
+    active: 0x343746,
+    border: 0x3c3f52,
+    text: 0xf8f8f2,
+    muted: 0x737a95,
+    accent: 0xbd93f9,
+    added: 0x50fa7b,
+    removed: 0xff5555,
+    keyword: 0xff79c6,
+    string: 0xf1fa8c,
+    comment: 0x6272a4,
+    number: 0xbd93f9,
+    type: 0x8be9fd,
+  },
+  tokyoNight: {
+    bg: 0x1a1b26,
+    panel: 0x1f2335,
+    active: 0x292e42,
+    border: 0x2f3549,
+    text: 0xc0caf5,
+    muted: 0x7b85a8,
+    accent: 0x7aa2f7,
+    added: 0x9ece6a,
+    removed: 0xf7768e,
+    keyword: 0xbb9af7,
+    string: 0x9ece6a,
+    comment: 0x565f89,
+    number: 0xff9e64,
+    type: 0x2ac3de,
+  },
+  gruvboxDark: {
+    bg: 0x1d2021,
+    panel: 0x282828,
+    active: 0x32302f,
+    border: 0x3c3836,
+    text: 0xebdbb2,
+    muted: 0xa89984,
+    accent: 0xfabd2f,
+    added: 0xb8bb26,
+    removed: 0xfb4934,
+    keyword: 0xfb4934,
+    string: 0xb8bb26,
+    comment: 0x928374,
+    number: 0xd3869b,
+    type: 0x83a598,
+  },
+  solarizedLight: {
+    bg: 0xfdf6e3,
+    panel: 0xeee8d5,
+    active: 0xe4ddc8,
+    border: 0xd3cbb7,
+    text: 0x586e75,
+    muted: 0x93a1a1,
+    accent: 0x268bd2,
+    added: 0x859900,
+    removed: 0xdc322f,
+    keyword: 0x859900,
+    string: 0x2aa198,
+    comment: 0x93a1a1,
+    number: 0xd33682,
+    type: 0xb58900,
+  },
 };
 
 const hex = (value) => `#${value.toString(16).padStart(6, "0")}`;
@@ -110,6 +254,15 @@ const T = {
   opencode: theme(seeds.opencode),
   claude: theme(seeds.claude),
   everforest: theme(seeds.everforest),
+  githubLight: theme(seeds.githubLight),
+  githubDark: theme(seeds.githubDark),
+  latte: theme(seeds.latte),
+  mocha: theme(seeds.mocha),
+  nord: theme(seeds.nord),
+  dracula: theme(seeds.dracula),
+  tokyoNight: theme(seeds.tokyoNight),
+  gruvboxDark: theme(seeds.gruvboxDark),
+  solarizedLight: theme(seeds.solarizedLight),
 };
 
 // --- SVG helpers -----------------------------------------------------------
@@ -308,6 +461,7 @@ function renderRail({
   lineHeight = 18,
   pad = 7.32,
   footer = true,
+  compact = false,
   selectedLine = null,
 }) {
   const contentX = x + 1 + pad;
@@ -342,7 +496,9 @@ function renderRail({
   // Header row 2: ` Unreviewed · All · Commit`.
   const row2Top = y + lineHeight;
   const row2 = baseline(row2Top);
-  const active = " Unreviewed ";
+  const active = compact ? " All " : " Unreviewed ";
+  const firstTab = compact ? " Unseen " : " All ";
+  const secondTab = compact ? " Done " : " Commit ";
   out += rect({
     x: contentX,
     y: row2Top + 2,
@@ -351,10 +507,14 @@ function renderRail({
     fill: t.panel,
   });
   out += text({ x: contentX, y: row2, value: active, fill: t.text, size: fontSize });
-  out += text({ x: contentX + active.length * cw, y: row2, value: SEPARATOR, fill: t.muted, size: fontSize });
-  out += text({ x: contentX + (active.length + SEPARATOR.length) * cw, y: row2, value: " All ", fill: t.muted, size: fontSize });
-  out += text({ x: contentX + (active.length + SEPARATOR.length + 5) * cw, y: row2, value: SEPARATOR, fill: t.muted, size: fontSize });
-  out += text({ x: contentX + (active.length + SEPARATOR.length + 5 + SEPARATOR.length) * cw, y: row2, value: " Commit ", fill: t.muted, size: fontSize });
+  let tabX = contentX + active.length * cw;
+  out += text({ x: tabX, y: row2, value: SEPARATOR, fill: t.muted, size: fontSize });
+  tabX += SEPARATOR.length * cw;
+  out += text({ x: tabX, y: row2, value: firstTab, fill: t.muted, size: fontSize });
+  tabX += firstTab.length * cw;
+  out += text({ x: tabX, y: row2, value: SEPARATOR, fill: t.muted, size: fontSize });
+  tabX += SEPARATOR.length * cw;
+  out += text({ x: tabX, y: row2, value: secondTab, fill: t.muted, size: fontSize });
 
   // Header separator.
   out += line({
@@ -587,8 +747,8 @@ function renderAgentPane({ x, y, w, h, t }) {
   const left = x + 24;
   const right = x + w - 24;
 
-  out += text({ x: left, y: y + 32, value: "opencode", fill: t.accent, size: 12.5, weight: 700 });
-  out += text({ x: left + 8 * 7.5, y: y + 32, value: "  ~/my-app", fill: t.muted, size: 12 });
+  out += text({ x: left, y: y + 32, value: "claude", fill: t.accent, size: 12.5, weight: 700 });
+  out += text({ x: left + 6 * 7.5, y: y + 32, value: "  ~/my-app", fill: t.muted, size: 12 });
   out += text({ x: right, y: y + 32, value: "main", fill: t.muted, size: 11.5, anchor: "end" });
   out += line({ x1: left, y1: y + 46, x2: right, y2: y + 46, stroke: t.border });
 
@@ -645,7 +805,7 @@ function renderAgentPane({ x, y, w, h, t }) {
 // --- hero ------------------------------------------------------------------
 
 function heroSvg() {
-  const t = T.opencode;
+  const t = T.claude;
   const files = [
     { path: "src/auth.ts", added: 8, removed: 3, active: true, expanded: true, lines: heroLines },
     { path: "src/session.ts", added: 4, removed: 2, active: false, expanded: false, lines: [] },
@@ -657,8 +817,8 @@ function heroSvg() {
   const selected = heroLines[13];
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="680" viewBox="0 0 1200 680" role="img" aria-labelledby="heroTitle heroDesc">
-<title id="heroTitle">tinydiff live diff rail beside opencode</title>
-<desc id="heroDesc">A terminal split: opencode edits src/auth.ts on the left while the tinydiff rail on the right shows a live, word-level diff with accept and revert keys.</desc>
+<title id="heroTitle">tinydiff live diff rail beside Claude Code</title>
+<desc id="heroDesc">A terminal split: Claude Code edits src/auth.ts on the left while the tinydiff rail on the right shows a live, word-level diff with accept and revert keys.</desc>
 <defs>
   <radialGradient id="heroGlow" cx="0.68" cy="0.34" r="0.62">
     <stop offset="0" stop-color="${t.accent}" stop-opacity="0.075"/>
@@ -682,7 +842,7 @@ function heroSvg() {
   <circle cx="52" cy="45" r="5" fill="#e0655b"/>
   <circle cx="70" cy="45" r="5" fill="#d9a441"/>
   <circle cx="88" cy="45" r="5" fill="#63a85f"/>
-  <text x="600" y="50" fill="#8b8f96" font-family="${MONO}" font-size="11.5" text-anchor="middle">my-app — opencode</text>
+  <text x="600" y="50" fill="#8b8f96" font-family="${MONO}" font-size="11.5" text-anchor="middle">my-app — Claude Code + tinydiff</text>
   <text x="1148" y="50" fill="#5f646b" font-family="${MONO}" font-size="10.5" text-anchor="end">zsh</text>
 </g>
 
@@ -697,7 +857,7 @@ function heroSvg() {
     h: 590,
     t,
     repo: "my-app",
-    agent: "opencode",
+    agent: "claude",
     added: 21,
     removed: 8,
     files,
@@ -707,95 +867,192 @@ function heroSvg() {
 </svg>`;
 }
 
-// --- theme strip -----------------------------------------------------------
+// --- theme showcase --------------------------------------------------------
 
-function themePanel({ x, y, w, h, t, agent, repo, files }) {
+function renderMiniClaudePane({ x, y, w, h, t }) {
+  const pad = 7;
+  let out = rect({ x, y, width: w, height: h, fill: t.bg });
+  out += text({ x: x + pad, y: y + 15, value: "claude", fill: t.accent, size: 9, weight: 700 });
+  out += text({
+    x: x + w - pad,
+    y: y + 15,
+    value: "~/my-app",
+    fill: t.muted,
+    size: 8,
+    anchor: "end",
+  });
+  out += line({ x1: x + pad, y1: y + 22, x2: x + w - pad, y2: y + 22, stroke: t.border });
+  out += text({ x: x + pad, y: y + 40, value: "❯ rate-limit login", fill: t.text, size: 8.5 });
+  out += text({ x: x + pad, y: y + 56, value: "Editing src/auth.ts", fill: t.muted, size: 8 });
+
+  out += rect({
+    x: x + pad,
+    y: y + 64,
+    width: w - pad * 2,
+    height: 62,
+    fill: t.panel,
+    stroke: t.border,
+    rx: 5,
+  });
+  const rows = [
+    { value: "const ip = req.ip;", color: "text" },
+    { value: "if (!limit(ip))", color: "keyword" },
+    { value: "  return tooMany();", color: "type" },
+  ];
+  rows.forEach((row, index) => {
+    const rowY = y + 79 + index * 14;
+    out += rect({
+      x: x + pad + 1,
+      y: rowY - 8,
+      width: w - pad * 2 - 2,
+      height: 12,
+      fill: t.addedBg,
+    });
+    out += run({
+      x: x + pad + 6,
+      y: rowY,
+      value: row.value,
+      fill: t[row.color],
+      size: 8,
+      cw: 4.6,
+    });
+  });
+
+  out += text({ x: x + pad, y: y + 142, value: "+8", fill: t.added, size: 8.5, weight: 700 });
+  out += text({ x: x + pad + 22, y: y + 142, value: "-3", fill: t.removed, size: 8.5, weight: 700 });
+  out += text({
+    x: x + w - pad,
+    y: y + 142,
+    value: "claude-sonnet-4",
+    fill: t.muted,
+    size: 7.5,
+    anchor: "end",
+  });
+  return out;
+}
+
+function themePanel({ x, y, w, h, t, files }) {
+  const chromeH = 22;
+  const leftW = 200;
+  const bodyY = y + chromeH;
   const id = `panel-clip-${clipId++}`;
   return `<clipPath id="${id}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="11"/></clipPath>
 <g clip-path="url(#${id})">
   ${rect({ x, y, width: w, height: h, fill: t.bg })}
+  ${rect({ x, y, width: w, height: chromeH, fill: t.panel })}
+  ${dot({ cx: x + 11, cy: y + 11, r: 2.6, fill: "#e0655b" })}
+  ${dot({ cx: x + 21, cy: y + 11, r: 2.6, fill: "#d9a441" })}
+  ${dot({ cx: x + 31, cy: y + 11, r: 2.6, fill: "#63a85f" })}
+  ${text({
+    x: x + w / 2,
+    y: y + 14,
+    value: "my-app — Claude Code + tinydiff",
+    fill: t.muted,
+    size: 8,
+    anchor: "middle",
+    family: SANS,
+  })}
+  ${line({ x1: x, y1: y + chromeH, x2: x + w, y2: y + chromeH, stroke: t.border })}
+  ${renderMiniClaudePane({ x: x + 1, y: bodyY, w: leftW - 1, h: h - chromeH - 1, t })}
+  ${line({ x1: x + leftW, y1: bodyY, x2: x + leftW, y2: y + h, stroke: "#3a3d42" })}
   ${renderRail({
-    x: x + 1,
-    y: y + 1,
-    w: w - 2,
-    h: h - 2,
+    x: x + leftW,
+    y: bodyY,
+    w: w - leftW - 1,
+    h: h - chromeH - 1,
     t,
-    repo,
-    agent,
+    repo: "my-app",
+    agent: "claude",
     added: 7,
     removed: 1,
     files,
-    fontSize: 10.5,
-    cw: 6.3,
-    lineHeight: 15,
-    pad: 6.3,
+    fontSize: 8.1,
+    cw: 4.85,
+    lineHeight: 11.2,
+    pad: 4.85,
+    footer: false,
+    compact: true,
   })}
 </g>
-<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="11" fill="none" stroke="${t.border}"/>`;
+<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="11" fill="none" stroke="#3a3d42"/>`;
 }
 
 function themesSvg() {
   const panelW = 352;
-  const panelH = 300;
-  const y = 44;
+  const panelH = 184;
   const xs = [36, 424, 812];
-  const singleFile = (active = true) => [
-    { path: "src/auth.ts", added: 5, removed: 1, active, expanded: true, lines: showcaseLines },
-    { path: "src/session.ts", added: 2, removed: 0, active: false, expanded: false, lines: [] },
+  const rowYs = [48, 272, 496, 720];
+  const miniShowcaseLines = [
+    { kind: "add", new: 2, segs: [add("  "), add("const ", "keyword"), add("ip = req.ip;")] },
+    { kind: "add", new: 3, segs: [add("  "), add("if ", "keyword"), add("(!limit(ip)) {")] },
+    { kind: "add", new: 4, segs: [add("    "), add("return ", "keyword"), add("tooMany();")] },
+    { kind: "remove", old: 3, segs: [add("  const ok = verify(pw);")] },
+    { kind: "add", new: 5, segs: [add("  }")] },
+  ];
+  const singleFile = () => [
+    {
+      path: "src/auth.ts",
+      added: 5,
+      removed: 1,
+      active: true,
+      expanded: true,
+      lines: miniShowcaseLines,
+    },
   ];
 
   const panels = [
-    { t: T.opencode, agent: "opencode", label: "OpenCode", caption: "Auto-matched from OpenCode" },
-    { t: T.claude, agent: "claude", label: "Claude", caption: "Auto-matched from Claude Code" },
-    { t: T.everforest, agent: "opencode", label: "Everforest", caption: "Live /theme → Everforest" },
+    { t: T.opencode, label: "OpenCode", caption: "Agent default · OpenCode" },
+    { t: T.claude, label: "Claude", caption: "Agent default · Claude Code" },
+    { t: T.githubDark, label: "GitHub Dark", caption: "Preset · GitHub Dark" },
+    { t: T.githubLight, label: "GitHub Light", caption: "White theme · GitHub Light" },
+    { t: T.mocha, label: "Catppuccin", caption: "Preset · Catppuccin Mocha" },
+    { t: T.latte, label: "Catppuccin Latte", caption: "Light preset · Catppuccin Latte" },
+    { t: T.nord, label: "Nord", caption: "Preset · Nord" },
+    { t: T.dracula, label: "Dracula", caption: "Preset · Dracula" },
+    { t: T.tokyoNight, label: "Tokyo Night", caption: "Preset · Tokyo Night" },
+    { t: T.gruvboxDark, label: "Gruvbox", caption: "Preset · Gruvbox Dark" },
+    { t: T.solarizedLight, label: "Solarized", caption: "Light preset · Solarized" },
+    { t: T.everforest, label: "Everforest", caption: "Preset · Everforest" },
   ];
 
   let body = "";
   panels.forEach((panel, index) => {
-    const x = xs[index];
-    body += themePanel({
-      x,
-      y,
-      w: panelW,
-      h: panelH,
-      t: panel.t,
-      agent: panel.agent,
-      repo: "my-app",
-      files: singleFile(),
-    });
+    const x = xs[index % xs.length];
+    const y = rowYs[Math.floor(index / xs.length)];
+    body += themePanel({ x, y, w: panelW, h: panelH, t: panel.t, files: singleFile() });
     body += text({
       x: x + panelW / 2,
-      y: 370,
+      y: y + panelH + 22,
       value: panel.label,
       fill: "#e6e6e6",
-      size: 14,
+      size: 11,
       weight: 700,
       anchor: "middle",
       family: SANS,
     });
     body += text({
       x: x + panelW / 2,
-      y: 392,
+      y: y + panelH + 38,
       value: panel.caption,
       fill: "#8b8f96",
-      size: 12,
+      size: 9.5,
       anchor: "middle",
       family: SANS,
     });
   });
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-labelledby="themesTitle themesDesc">
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="960" viewBox="0 0 1200 960" role="img" aria-labelledby="themesTitle themesDesc">
 <title id="themesTitle">tinydiff automatic live theme sync</title>
-<desc id="themesDesc">The same tinydiff rail rendered in OpenCode, Claude Code, and Everforest palettes, matched automatically from each agent's live configuration.</desc>
+<desc id="themesDesc">Claude Code with tinydiff running alongside in twelve palettes: OpenCode, Claude Code, GitHub Dark and Light, Catppuccin Mocha and Latte, Nord, Dracula, Tokyo Night, Gruvbox, Solarized and Everforest, including a true white theme.</desc>
 <defs>
   <radialGradient id="themesGlow" cx="0.5" cy="0" r="0.85">
     <stop offset="0" stop-color="#fab283" stop-opacity="0.05"/>
     <stop offset="1" stop-color="#fab283" stop-opacity="0"/>
   </radialGradient>
 </defs>
-<rect width="1200" height="420" fill="#0b0c0d"/>
-<rect width="1200" height="420" fill="url(#themesGlow)"/>
-<text x="36" y="24" fill="#8b8f96" font-family="${SANS}" font-size="12">Live theme sync</text>
+<rect width="1200" height="960" fill="#0b0c0d"/>
+<rect width="1200" height="960" fill="url(#themesGlow)"/>
+<text x="36" y="24" fill="#8b8f96" font-family="${SANS}" font-size="12">Claude Code + tinydiff · 12 palettes · white theme included</text>
 <text x="1164" y="24" fill="#5f646b" font-family="${SANS}" font-size="12" text-anchor="end">zero config · hot reload</text>
 ${body}
 </svg>`;
@@ -804,7 +1061,7 @@ ${body}
 // --- social card -----------------------------------------------------------
 
 function socialSvg() {
-  const t = T.opencode;
+  const t = T.claude;
   const files = [
     { path: "src/auth.ts", added: 8, removed: 3, active: true, expanded: true, lines: miniLines },
     { path: "src/session.ts", added: 2, removed: 0, active: false, expanded: false, lines: [] },
@@ -812,7 +1069,7 @@ function socialSvg() {
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-labelledby="socialTitle socialDesc">
 <title id="socialTitle">tinydiff — slim, always-on live git diff rail for CLI coding agents</title>
-<desc id="socialDesc">Dark social card with the tinydiff wordmark, tagline, binary size, zero-config and theme-sync specs, and a miniature split-pane rail.</desc>
+<desc id="socialDesc">Dark social card with the tinydiff wordmark, tagline, binary size, zero-config and theme-sync specs, and a miniature Claude Code + tinydiff split pane.</desc>
 <defs>
   <radialGradient id="socialGlow" cx="0.72" cy="0.48" r="0.55">
     <stop offset="0" stop-color="${t.accent}" stop-opacity="0.11"/>
@@ -856,13 +1113,13 @@ function socialSvg() {
   <circle cx="682" cy="109" r="4.5" fill="#e0655b"/>
   <circle cx="700" cy="109" r="4.5" fill="#d9a441"/>
   <circle cx="718" cy="109" r="4.5" fill="#63a85f"/>
-  <text x="934" y="114" fill="#7c8087" font-family="${MONO}" font-size="10.5" text-anchor="middle">my-app — opencode</text>
+  <text x="934" y="114" fill="#7c8087" font-family="${MONO}" font-size="10.5" text-anchor="middle">my-app — Claude Code + tinydiff</text>
 </g>
 
 <g clip-path="url(#socialCardClip)">
   <clipPath id="socialCardClip"><path d="M 660 126 H 1208 V 534 A 14 14 0 0 1 1194 548 H 674 A 14 14 0 0 1 660 534 Z"/></clipPath>
   <rect x="660" y="126" width="324" height="422" fill="${t.bg}"/>
-  <text x="684" y="156" fill="${t.accent}" font-family="${MONO}" font-size="11.5" font-weight="700">opencode</text>
+  <text x="684" y="156" fill="${t.accent}" font-family="${MONO}" font-size="11.5" font-weight="700">claude</text>
   <text x="748" y="156" fill="${t.muted}" font-family="${MONO}" font-size="11">  ~/my-app</text>
   <text x="960" y="156" fill="${t.muted}" font-family="${MONO}" font-size="10.5" text-anchor="end">main</text>
   <line x1="684" y1="170" x2="960" y2="170" stroke="${t.border}"/>
@@ -896,7 +1153,7 @@ function socialSvg() {
     h: 422,
     t,
     repo: "my-app",
-    agent: "opencode",
+    agent: "claude",
     added: 10,
     removed: 3,
     files,
@@ -992,6 +1249,6 @@ writeFileSync(socialSvgFile, socialSvg());
 const social = renderPng(socialSvgFile, socialPngFile, 1280, 640);
 
 console.log(`wrote ${path.relative(ROOT, heroFile)} (1200x680)`);
-console.log(`wrote ${path.relative(ROOT, themesFile)} (1200x420)`);
+console.log(`wrote ${path.relative(ROOT, themesFile)} (1200x960)`);
 console.log(`wrote ${path.relative(ROOT, socialSvgFile)} (1280x640)`);
 console.log(`wrote ${path.relative(ROOT, socialPngFile)} (${social.width}x${social.height})`);
