@@ -13,8 +13,7 @@ use crate::app::{App, Counts};
 use crate::git::Scope;
 use crate::theme::Theme;
 
-const SCOPE_LABELS: [(Scope, &str); 4] = [
-    (Scope::Turn, "Turn"),
+const SCOPE_LABELS: [(Scope, &str); 3] = [
     (Scope::Unreviewed, "Unreviewed"),
     (Scope::All, "All"),
     (Scope::LastCommit, "Commit"),
