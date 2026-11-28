@@ -705,6 +705,131 @@ impl Repo {
             Err(err) => Err(distill_git_error(err)),
         }
     }
+
+    /// Currently checked-out branch name, or `None` when `HEAD` is detached.
+    pub fn current_branch(&self) -> Result<Option<String>, GitError> {
+        match self.git(&["symbolic-ref", "--quiet", "--short", "HEAD"]) {
+            Ok(name) => {
+                let trimmed = name.trim().to_string();
+                Ok(if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed)
+                })
+            }
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// Sorted list of local branch names under `refs/heads/`.
+    pub fn list_local_branches(&self) -> Result<Vec<String>, GitError> {
+        let out = self.git(&["for-each-ref", "--format=%(refname:short)", "refs/heads/"])?;
+        let mut branches: Vec<String> = out
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(ToString::to_string)
+            .collect();
+        branches.sort();
+        branches.dedup();
+        Ok(branches)
+    }
+
+    /// Safely switch to `target` without discarding local edits.
+    pub fn switch_branch(&self, target: &str, carry_changes: bool) -> Result<String, GitError> {
+        let trimmed = target.trim();
+        if trimmed.is_empty() {
+            return Err(GitError::Message("Branch name cannot be empty".to_string()));
+        }
+        if self.current_branch()?.as_deref() == Some(trimmed) {
+            return Err(GitError::Message(format!("Already on {trimmed}")));
+        }
+        let args = if carry_changes {
+            vec!["switch", "--merge", trimmed]
+        } else {
+            vec!["switch", trimmed]
+        };
+        match self.git(&args) {
+            Ok(_) => Ok(format!("Switched to {trimmed}")),
+            Err(err) => Err(distill_git_error(err)),
+        }
+    }
+
+    /// Return `true` when `path` is matched by `.gitignore` rules (`--no-index`).
+    pub fn is_path_ignored(&self, path: &str) -> Result<bool, GitError> {
+        let output = self
+            .command(&["check-ignore", "-q", "--no-index", "--", path])
+            .output()
+            .map_err(GitError::Spawn)?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(GitError::Git {
+                args: vec![
+                    "check-ignore".into(),
+                    "-q".into(),
+                    "--no-index".into(),
+                    "--".into(),
+                    path.into(),
+                ],
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            }),
+        }
+    }
+
+    /// Working-tree `.env`-style paths that are NOT ignored by Git (excluding templates).
+    pub fn find_unignored_env_paths(&self) -> Result<Vec<String>, GitError> {
+        let tracked = self.git(&["diff", "--name-only", "-z"])?;
+        let untracked = self.git(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+        let mut candidates: Vec<String> = tracked
+            .split('\0')
+            .chain(untracked.split('\0'))
+            .map(str::trim)
+            .filter(|path| !path.is_empty() && is_sensitive_env_path(path))
+            .map(ToString::to_string)
+            .collect();
+        self.filter_unignored_paths(&mut candidates)?;
+        Ok(candidates)
+    }
+
+    /// Staged `.env`-style paths in the index that are NOT ignored by Git.
+    pub fn find_staged_unignored_env_paths(&self) -> Result<Vec<String>, GitError> {
+        let staged = self.git(&["diff", "--cached", "--name-only", "-z"])?;
+        let mut candidates: Vec<String> = staged
+            .split('\0')
+            .map(str::trim)
+            .filter(|path| !path.is_empty() && is_sensitive_env_path(path))
+            .map(ToString::to_string)
+            .collect();
+        self.filter_unignored_paths(&mut candidates)?;
+        Ok(candidates)
+    }
+
+    fn filter_unignored_paths(&self, candidates: &mut Vec<String>) -> Result<(), GitError> {
+        candidates.sort();
+        candidates.dedup();
+        let mut unignored = Vec::with_capacity(candidates.len());
+        for path in candidates.iter() {
+            if !self.is_path_ignored(path)? {
+                unignored.push(path.clone());
+            }
+        }
+        *candidates = unignored;
+        Ok(())
+    }
+}
+
+fn is_sensitive_env_path(path: &str) -> bool {
+    let Some(name) = Path::new(path).file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if name != ".env" && !name.starts_with(".env.") {
+        return false;
+    }
+    !matches!(
+        name,
+        ".env.example" | ".env.sample" | ".env.template" | ".env.dist"
+    )
 }
 
 fn first_error_line(stderr: &str) -> String {

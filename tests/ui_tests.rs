@@ -136,6 +136,12 @@ fn output(app: &App, scope: Scope, files: Vec<FileChange>, head: Option<&str>) -
         ahead_count: 0,
         push_target: None,
         open_push_prompt: false,
+        branches: Vec::new(),
+        current_branch: None,
+        unignored_env_paths: Vec::new(),
+        staged_unignored_env_paths: Vec::new(),
+        open_branch_picker: false,
+        prompt_carry_branch: None,
     }
 }
 
@@ -911,5 +917,127 @@ fn staged_and_push_footer_pills_render_and_trigger_actions_across_widths() {
     assert!(matches!(
         app.prompt.as_ref().map(|p| &p.kind),
         Some(tinydiff::app::PromptKind::ConfirmPush { .. })
+    ));
+}
+
+#[test]
+fn branch_picker_carry_prompt_and_env_warnings_render_and_dispatch() {
+    let mut app = app_with(vec![auth_file()]);
+
+    // Single branch shows clean toast.
+    app.branches = vec!["main".to_string()];
+    app.current_branch = Some("main".to_string());
+    let jobs = press(&mut app, KeyCode::Char('b'));
+    assert!(jobs.is_empty());
+    assert_eq!(
+        app.toast.as_ref().map(|t| t.text.as_str()),
+        Some("Only branch main exists locally")
+    );
+    app.toast = None;
+
+    // Header keeps active branch visible.
+    let header_out = render(&mut app, 60, 24);
+    assert!(header_out.contains("demo · main"), "{header_out}");
+
+    // Multiple branches open inline branch selector marking active with `*`.
+    app.branches = vec!["feat/ui".to_string(), "main".to_string()];
+    let _ = press(&mut app, KeyCode::Char('b'));
+    assert!(matches!(
+        app.prompt.as_ref().map(|p| &p.kind),
+        Some(tinydiff::app::PromptKind::BranchPicker { selected: 1 })
+    ));
+    let picker = render(&mut app, 60, 24);
+    assert!(picker.contains("1:feat/ui"), "{picker}");
+    assert!(picker.contains("2:*main"), "{picker}");
+
+    // Width sweep across 26..=140 never panics or clips frame width.
+    for width in [26u16, 32, 42, 60, 140] {
+        let frame_out = render(&mut app, width, 24);
+        for row in frame_out.lines() {
+            assert_eq!(
+                row.chars().count(),
+                width as usize,
+                "width={width}: {row:?}"
+            );
+        }
+    }
+
+    // Pressing `1` + `Enter` selects branch 1 and dispatches SwitchBranch { carry_changes: false }.
+    let _ = press(&mut app, KeyCode::Char('1'));
+    let switch_jobs = press(&mut app, KeyCode::Enter);
+    assert!(app.prompt.is_none());
+    assert!(matches!(
+        switch_jobs.as_slice(),
+        [tinydiff::event::Job {
+            action: JobAction::SwitchBranch {
+                ref target,
+                carry_changes: false,
+            },
+            ..
+        }] if target == "feat/ui"
+    ));
+
+    // Dirty tree failure returns `prompt_carry_branch` -> `Local changes present` [y/N] -> `carry_changes: true`.
+    let mut carry_out = output(&app, Scope::Unreviewed, vec![auth_file()], Some("aaaaaaa"));
+    carry_out.prompt_carry_branch = Some("feat/ui".to_string());
+    app.apply_output(carry_out);
+    let carry_text = render(&mut app, 60, 24);
+    assert!(
+        carry_text.contains("Local changes present — carry them onto feat/ui? [y/N]"),
+        "{carry_text}"
+    );
+    let carry_jobs = press(&mut app, KeyCode::Char('y'));
+    assert!(matches!(
+        carry_jobs.as_slice(),
+        [tinydiff::event::Job {
+            action: JobAction::SwitchBranch {
+                ref target,
+                carry_changes: true,
+            },
+            ..
+        }] if target == "feat/ui"
+    ));
+
+    // `.env` safety guard on `A` and `g` across `[26, 32, 42, 60, 140]` widths.
+    let mut env_app = app_with(vec![auth_file()]);
+    env_app.unignored_env_paths = vec![".env".to_string()];
+    let env_a_jobs = press(&mut env_app, KeyCode::Char('A'));
+    assert!(env_a_jobs.is_empty());
+    let env_a_text = render(&mut env_app, 70, 24);
+    assert!(
+        env_a_text.contains("Unignored .env file detected (.env). Stage anyway? [y/N]"),
+        "{env_a_text}"
+    );
+    for width in [26u16, 32, 42, 60, 140] {
+        let out = render(&mut env_app, width, 24);
+        for row in out.lines() {
+            assert_eq!(row.chars().count(), width as usize);
+        }
+    }
+    let env_y_jobs = press(&mut env_app, KeyCode::Char('y'));
+    assert!(matches!(
+        env_y_jobs.as_slice(),
+        [tinydiff::event::Job {
+            action: JobAction::StageAll {
+                notify_commit_hint: true,
+            },
+            ..
+        }]
+    ));
+
+    env_app.staged_count = 1;
+    env_app.staged_unignored_env_paths = vec![".env.local".to_string()];
+    let _ = press(&mut env_app, KeyCode::Char('g'));
+    let env_g_text = render(&mut env_app, 90, 24);
+    assert!(
+        env_g_text
+            .contains("Warning: .env.local is staged and not in .gitignore. Commit anyway? [y/N]"),
+        "{env_g_text}"
+    );
+    assert!(render(&mut env_app, 50, 24).contains("[y/N]"));
+    let _ = press(&mut env_app, KeyCode::Char('y'));
+    assert!(matches!(
+        env_app.prompt.as_ref().map(|p| &p.kind),
+        Some(tinydiff::app::PromptKind::CommitMessage { staged: 1 })
     ));
 }
