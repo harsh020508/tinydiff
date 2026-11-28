@@ -88,9 +88,55 @@ impl Theme {
         }
     }
 
-    /// Explicit `system`/`ansi`: defer every color to the terminal.
+    /// Explicit `system`/`ansi` or `terminal`: keep `Color::Reset` for the
+    /// terminal's own background, keep ANSI colors for signs/syntax, and blend
+    /// diff washes when the terminal's real RGB background is known.
+    pub fn ansi(terminal_bg: Option<(u8, u8, u8)>) -> Self {
+        let (added_bg, added_word_bg, removed_bg, removed_word_bg) = match terminal_bg {
+            Some((r, g, b)) => {
+                let bg = ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
+                let is_light = crate::terminal_colors::luminance_mode(r, g, b) == Mode::Light;
+                let (add_rgb, rem_rgb) = if is_light {
+                    (0x1f7a42, 0xb83a3a)
+                } else {
+                    (0x50fa7b, 0xff5555)
+                };
+                (
+                    rgb(mix(bg, add_rgb, 0.13)),
+                    rgb(mix(bg, add_rgb, 0.30)),
+                    rgb(mix(bg, rem_rgb, 0.12)),
+                    rgb(mix(bg, rem_rgb, 0.28)),
+                )
+            }
+            None => (Color::Reset, Color::Reset, Color::Reset, Color::Reset),
+        };
+        Theme {
+            bg: Color::Reset,
+            bg_panel: Color::Reset,
+            bg_selected: Color::Reset,
+            bg_active_file: Color::Reset,
+            border: Color::DarkGray,
+            text: Color::Reset,
+            text_muted: Color::DarkGray,
+            accent: Color::Blue,
+            added: Color::Green,
+            added_bg,
+            added_word_bg,
+            removed: Color::Red,
+            removed_bg,
+            removed_word_bg,
+            syntax_keyword: Color::Magenta,
+            syntax_string: Color::Green,
+            syntax_comment: Color::DarkGray,
+            syntax_number: Color::Yellow,
+            syntax_type: Color::Cyan,
+        }
+    }
+
+    /// Explicit `system`/`ansi`: defer background to the terminal while keeping
+    /// distinct ANSI added/removed colors.
     pub fn system() -> Self {
-        Theme::plain()
+        Theme::ansi(None)
     }
 }
 
@@ -135,6 +181,8 @@ macro_rules! seed {
     };
 }
 
+mod generated;
+
 impl Seed {
     fn theme(&self) -> Theme {
         Theme {
@@ -177,6 +225,75 @@ fn mix(from: u32, to: u32, amount: f32) -> u32 {
         (a + (b - a) * amount).round().clamp(0.0, 255.0) as u32
     };
     (channel(16) << 16) | (channel(8) << 8) | channel(0)
+}
+
+/// Parse `#rrggbb`, `#rgb`, `rgb(r,g,b)`, `ansi256(n)`, or `ansi:<name>`.
+fn parse_color(text: &str) -> Option<Color> {
+    let trimmed = text.trim();
+    if let Some(color) = parse_hex(trimmed) {
+        return Some(color);
+    }
+    if let Some(hex3) = trimmed.strip_prefix('#') {
+        if hex3.len() == 3 && hex3.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            let bytes = hex3.as_bytes();
+            let expand = |b: u8| -> Option<u8> {
+                let v = u8::from_str_radix(std::str::from_utf8(&[b]).ok()?, 16).ok()?;
+                Some((v << 4) | v)
+            };
+            return Some(Color::Rgb(
+                expand(bytes[0])?,
+                expand(bytes[1])?,
+                expand(bytes[2])?,
+            ));
+        }
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(inner) = lower.strip_prefix("rgb(").and_then(|s| s.strip_suffix(')')) {
+        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+        if parts.len() == 3 {
+            if let (Ok(r), Ok(g), Ok(b)) = (
+                parts[0].parse::<u8>(),
+                parts[1].parse::<u8>(),
+                parts[2].parse::<u8>(),
+            ) {
+                return Some(Color::Rgb(r, g, b));
+            }
+        }
+        return None;
+    }
+    if let Some(inner) = lower
+        .strip_prefix("ansi256(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        return inner.trim().parse::<u8>().ok().map(Color::Indexed);
+    }
+    if let Some(name) = lower.strip_prefix("ansi:") {
+        return parse_ansi_name(name.trim());
+    }
+    None
+}
+
+fn parse_ansi_name(name: &str) -> Option<Color> {
+    let key = normalize(name);
+    Some(match key.as_str() {
+        "black" => Color::Black,
+        "red" => Color::Red,
+        "green" => Color::Green,
+        "yellow" => Color::Yellow,
+        "blue" => Color::Blue,
+        "magenta" => Color::Magenta,
+        "cyan" => Color::Cyan,
+        "white" => Color::White,
+        "blackbright" | "brightblack" | "gray" | "grey" => Color::DarkGray,
+        "redbright" | "brightred" => Color::LightRed,
+        "greenbright" | "brightgreen" => Color::LightGreen,
+        "yellowbright" | "brightyellow" => Color::LightYellow,
+        "bluebright" | "brightblue" => Color::LightBlue,
+        "magentabright" | "brightmagenta" => Color::LightMagenta,
+        "cyanbright" | "brightcyan" => Color::LightCyan,
+        "whitebright" | "brightwhite" => Color::Gray,
+        _ => return None,
+    })
 }
 
 /// Parse `#rrggbb` (or `rrggbb`) into a color.
@@ -378,6 +495,15 @@ const VERCEL: Seed = seed!(
 // GitHub Dark/Light (`copilot`, `github-dark`, `github-light`).
 const GITHUB_DARK: Seed = COPILOT;
 const GITHUB_LIGHT: Seed = COPILOT_LIGHT;
+// Syntect / Codex themes.
+const BASE16_OCEAN_DARK: Seed = seed!(
+    0x2b303b, 0x232830, 0x343d46, 0x4f5b66, 0xc0c5ce, 0x65737e, 0x8fa1b3, 0xa3be8c, 0xbf616a,
+    0xb48ead, 0xa3be8c, 0x65737e, 0xd08770, 0xebcb8b
+);
+const THEME_1337: Seed = seed!(
+    0x191919, 0x212121, 0x2b2b2b, 0x3d3d3d, 0xf8f8f2, 0x6d6d6d, 0x8cdaff, 0x85e89d, 0xff5e5e,
+    0xff5e5e, 0xfbe3bf, 0x6d6d6d, 0xfdc253, 0x8cdaff
+);
 
 fn normalize(name: &str) -> String {
     name.chars()
@@ -393,63 +519,69 @@ fn is_system(name: &str) -> bool {
 
 /// Shared preset table: every `/theme` or `code-theme` string an agent can
 /// write resolves through this one normalizer.
-fn named_seed(name: &str) -> Option<Seed> {
+fn named_seed(name: &str, mode: Mode) -> Option<Seed> {
     let key = normalize(name);
-    Some(match key.as_str() {
-        "opencode" => OPENCODE,
-        "opencodelight" => OPENCODE_LIGHT,
-        "claude" | "claudecode" => CLAUDE,
-        "claudelight" => CLAUDE_LIGHT,
-        "codex" => CODEX,
-        "codexlight" => CODEX_LIGHT,
-        "gemini" | "geminicli" => GEMINI,
-        "geminilight" => GEMINI_LIGHT,
-        "copilot" | "githubcopilot" => COPILOT,
-        "copilotlight" => COPILOT_LIGHT,
-        "cursor" => CURSOR,
-        "cursorlight" => CURSOR_LIGHT,
-        "droid" | "factory" => DROID,
-        "droidlight" => DROID_LIGHT,
-        "cline" => CLINE,
-        "clinelight" => CLINE_LIGHT,
-        "aider" => AIDER,
-        "aiderlight" => AIDER_LIGHT,
-        "slate" | "default" => SLATE,
-        "slatelight" => SLATE_LIGHT,
-        "tokyonight" | "tokyonightstorm" | "tokyo" => TOKYONIGHT,
-        "catppuccin" | "catppuccinmocha" | "mocha" => CATPPUCCIN_MOCHA,
-        "catppuccinmacchiato" | "macchiato" => CATPPUCCIN_MACCHIATO,
-        "catppuccinfrappe" | "frappe" => CATPPUCCIN_FRAPPE,
-        "catppuccinlatte" | "latte" => CATPPUCCIN_LATTE,
-        "gruvbox" | "gruvboxdark" => GRUVBOX_DARK,
-        "gruvboxlight" => GRUVBOX_LIGHT,
-        "nord" => NORD,
-        "kanagawa" | "kanagawawave" => KANAGAWA,
-        "onedark" => ONE_DARK,
-        "everforest" | "evergreen" => EVERFOREST,
-        "ayu" | "ayudark" => AYU,
-        "dracula" => DRACULA,
-        "rosepine" | "rosepinedark" => ROSEPINE,
-        "rosepinedawn" => ROSEPINE_DAWN,
-        "solarized" | "solarizeddark" => SOLARIZED_DARK,
-        "solarizedlight" => SOLARIZED_LIGHT,
-        "monokai" => MONOKAI,
-        "githubdark" => GITHUB_DARK,
-        "githublight" | "githublightdefault" => GITHUB_LIGHT,
-        "vesper" => VESPER,
-        "zenburn" => ZENBURN,
-        "aura" => AURA,
-        "matrix" => MATRIX,
-        "nightowl" => NIGHTOWL,
-        "palenight" => PALENIGHT,
-        "vercel" => VERCEL,
-        _ => return None,
-    })
+    if let Some(seed) = match key.as_str() {
+        "opencode" => Some(OPENCODE),
+        "opencodelight" => Some(OPENCODE_LIGHT),
+        "claude" | "claudecode" => Some(CLAUDE),
+        "claudelight" => Some(CLAUDE_LIGHT),
+        "codex" => Some(CODEX),
+        "codexlight" => Some(CODEX_LIGHT),
+        "gemini" | "geminicli" => Some(GEMINI),
+        "geminilight" => Some(GEMINI_LIGHT),
+        "copilot" | "githubcopilot" => Some(COPILOT),
+        "copilotlight" => Some(COPILOT_LIGHT),
+        "cursor" => Some(CURSOR),
+        "cursorlight" => Some(CURSOR_LIGHT),
+        "droid" | "factory" => Some(DROID),
+        "droidlight" => Some(DROID_LIGHT),
+        "cline" => Some(CLINE),
+        "clinelight" => Some(CLINE_LIGHT),
+        "aider" => Some(AIDER),
+        "aiderlight" => Some(AIDER_LIGHT),
+        "slate" => Some(SLATE),
+        "slatelight" => Some(SLATE_LIGHT),
+        "tokyonight" | "tokyonightstorm" | "tokyo" => Some(TOKYONIGHT),
+        "catppuccin" | "catppuccinmocha" | "mocha" => Some(CATPPUCCIN_MOCHA),
+        "catppuccinmacchiato" | "macchiato" => Some(CATPPUCCIN_MACCHIATO),
+        "catppuccinfrappe" | "frappe" => Some(CATPPUCCIN_FRAPPE),
+        "catppuccinlatte" | "latte" => Some(CATPPUCCIN_LATTE),
+        "gruvbox" | "gruvboxdark" => Some(GRUVBOX_DARK),
+        "gruvboxlight" => Some(GRUVBOX_LIGHT),
+        "nord" => Some(NORD),
+        "kanagawa" | "kanagawawave" => Some(KANAGAWA),
+        "onedark" | "onehalfdark" => Some(ONE_DARK),
+        "everforest" | "evergreen" => Some(EVERFOREST),
+        "ayu" | "ayudark" => Some(AYU),
+        "dracula" => Some(DRACULA),
+        "rosepine" | "rosepinedark" => Some(ROSEPINE),
+        "rosepinedawn" => Some(ROSEPINE_DAWN),
+        "solarized" | "solarizeddark" => Some(SOLARIZED_DARK),
+        "solarizedlight" => Some(SOLARIZED_LIGHT),
+        "monokai" => Some(MONOKAI),
+        "githubdark" => Some(GITHUB_DARK),
+        "githublight" | "githublightdefault" => Some(GITHUB_LIGHT),
+        "vesper" => Some(VESPER),
+        "zenburn" => Some(ZENBURN),
+        "aura" => Some(AURA),
+        "matrix" => Some(MATRIX),
+        "nightowl" => Some(NIGHTOWL),
+        "palenight" => Some(PALENIGHT),
+        "vercel" => Some(VERCEL),
+        "base16oceandark" => Some(BASE16_OCEAN_DARK),
+        "1337" => Some(THEME_1337),
+        "onehalflight" => generated::lookup("onedark", Mode::Light),
+        _ => None,
+    } {
+        return Some(seed);
+    }
+    generated::lookup(&key, mode)
 }
 
 /// Look up a preset by the name an agent wrote in its config.
 /// `system`/`ansi` map to [`Theme::system`] (terminal-native colors).
-pub fn preset(name: &str, _mode: Mode) -> Option<Theme> {
+pub fn preset(name: &str, mode: Mode) -> Option<Theme> {
     let key = normalize(name);
     if key.is_empty() {
         return None;
@@ -457,7 +589,7 @@ pub fn preset(name: &str, _mode: Mode) -> Option<Theme> {
     if is_system(name) {
         return Some(Theme::system());
     }
-    named_seed(name).map(|seed| seed.theme())
+    named_seed(name, mode).map(|seed| seed.theme())
 }
 
 /// Built-in default palette for an agent id.
@@ -488,16 +620,9 @@ pub fn agent_default(agent: &str, mode: Mode) -> Theme {
     seed.theme()
 }
 
-/// Terminal dark/light from `COLORFGBG` (`fg;bg`; bg >= 7 is light).
+/// Terminal dark/light from [`crate::terminal_colors::detect`].
 pub fn terminal_mode(env: &EnvSnapshot) -> Mode {
-    let Some(value) = env.get("COLORFGBG") else {
-        return Mode::Dark;
-    };
-    let bg = value.rsplit(';').next().unwrap_or_default().trim();
-    match bg.parse::<u32>() {
-        Ok(index) if index >= 7 => Mode::Light,
-        _ => Mode::Dark,
-    }
+    crate::terminal_colors::detect(env).mode
 }
 
 /// `NO_COLOR` (any non-empty value) disables pigment.
@@ -524,28 +649,85 @@ pub struct Resolved {
     /// Parent directories of active config/state files: changes here mean
     /// "the agent changed its theme"; retarget a debounced watcher to these.
     pub watch: Vec<PathBuf>,
+    /// Exact config/state files that influence the resolved theme (used for
+    /// watcher event filtering and the 2-second safety poll).
+    pub watch_files: Vec<PathBuf>,
+    /// Set when the agent named a theme that is not mapped to any preset/custom file.
+    pub unmapped: Option<String>,
 }
 
 /// Resolve the palette for the paired agent without any user interaction.
 ///
 /// `agent` + `repo` come from `focus.json`; `env` is injectable for tests.
 pub fn resolve(agent: Option<&str>, repo: &Path, env: &EnvSnapshot) -> Resolved {
-    let agent = agent
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("shell");
-    let mode = terminal_mode(env);
+    let terminal = crate::terminal_colors::detect(env);
+    resolve_with_terminal(agent, repo, env, &terminal, None)
+}
+
+/// Resolve with an explicit [`crate::terminal_colors::TerminalColors`] and optional `--theme` override.
+pub fn resolve_with_terminal(
+    agent: Option<&str>,
+    repo: &Path,
+    env: &EnvSnapshot,
+    terminal: &crate::terminal_colors::TerminalColors,
+    theme_override: Option<&str>,
+) -> Resolved {
     if no_color(env) {
         return Resolved {
             theme: Theme::plain(),
             source: "NO_COLOR".to_string(),
             watch: Vec::new(),
+            watch_files: Vec::new(),
+            unmapped: None,
         };
     }
+
+    let chosen = theme_override
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            env.get("TINYDIFF_THEME")
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+        });
+    if let Some(override_name) = chosen {
+        let norm = normalize(override_name);
+        if norm != "auto" {
+            if matches!(norm.as_str(), "terminal" | "ansi" | "system") {
+                return Resolved {
+                    theme: Theme::ansi(terminal.bg),
+                    source: format!("override:{override_name}"),
+                    watch: Vec::new(),
+                    watch_files: Vec::new(),
+                    unmapped: None,
+                };
+            }
+            let (theme, mapped) =
+                named_theme_with_bg("tinydiff", override_name, terminal.mode, terminal.bg);
+            return Resolved {
+                theme,
+                source: if mapped {
+                    format!("override:{override_name}")
+                } else {
+                    format!("override:unmapped({override_name})")
+                },
+                watch: Vec::new(),
+                watch_files: Vec::new(),
+                unmapped: (!mapped).then(|| override_name.to_string()),
+            };
+        }
+    }
+
+    let agent = agent
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("shell");
+    let mode = terminal.mode;
     let ctx = Ctx {
         env,
         repo,
         mode,
+        terminal_bg: terminal.bg,
         home: env.home(),
     };
     let key = normalize(agent);
@@ -554,17 +736,20 @@ pub fn resolve(agent: Option<&str>, repo: &Path, env: &EnvSnapshot) -> Resolved 
         "claude" | "claudecode" => ctx.claude(),
         "codex" => ctx.codex(),
         "gemini" | "geminicli" => ctx.gemini(),
+        "qwen" | "qwencode" => ctx.qwen(),
         "copilot" | "githubcopilot" => ctx.copilot(),
         "cursor" => ctx.cursor(),
         "droid" | "factory" => ctx.droid(),
         "cline" => ctx.cline(),
         "aider" => ctx.aider(),
-        // shell / any other agent: terminal dark/light + `slate`.
-        _ => Resolved {
+        // Custom entries in `~/.config/tinydiff/agents.toml`, else terminal + `slate`.
+        _ => ctx.custom_agent(agent).unwrap_or_else(|| Resolved {
             theme: agent_default("slate", mode),
             source: format!("{agent}:terminal:{}", mode_name(mode)),
             watch: Vec::new(),
-        },
+            watch_files: Vec::new(),
+            unmapped: None,
+        }),
     }
 }
 
@@ -589,6 +774,7 @@ struct Ctx<'a> {
     env: &'a EnvSnapshot,
     repo: &'a Path,
     mode: Mode,
+    terminal_bg: Option<(u8, u8, u8)>,
     home: Option<PathBuf>,
 }
 
@@ -619,6 +805,14 @@ impl Ctx<'_> {
 
     fn opencode(&self) -> Resolved {
         let mut watch = Vec::new();
+        let mut watch_files = Vec::new();
+        let mut state_paths: Vec<PathBuf> = Vec::new();
+        if let Some(dir) = self.opencode_dir() {
+            watch.push(dir.clone());
+            watch.push(dir.join("themes"));
+            state_paths.push(dir.join("cli.json"));
+            state_paths.push(dir.join("cli.jsonc"));
+        }
         let kv_paths: Vec<PathBuf> = [
             ".local/state/opencode/kv.json",
             ".local/share/opencode/kv.json",
@@ -631,40 +825,15 @@ impl Ctx<'_> {
                 .iter()
                 .filter_map(|path| path.parent().map(Path::to_path_buf)),
         );
-        // Always watch the parents of every config/state file, even when kv
+        state_paths.extend(kv_paths);
+        // Always watch the parents of every config/state file, even when state
         // wins or nothing exists yet (creation must trigger a reload).
         watch.push(self.repo.to_path_buf());
         watch.push(self.repo.join(".opencode"));
         watch.push(self.repo.join(".opencode").join("themes"));
-        if let Some(dir) = self.opencode_dir() {
-            watch.push(dir.clone());
-            watch.push(dir.join("themes"));
-        }
+        watch_files.extend(state_paths.iter().cloned());
 
-        // Newest kv file wins: OpenCode alternates between the two roots.
-        if let Some(path) = kv_paths
-            .iter()
-            .filter(|path| path.is_file())
-            .max_by_key(|path| modified(path))
-        {
-            if let Some(value) = read_json(path) {
-                let mode = match value.get("theme_mode").and_then(Value::as_str) {
-                    Some("light") => Mode::Light,
-                    Some("dark") => Mode::Dark,
-                    _ => self.mode,
-                };
-                if let Some(theme) = value.get("theme") {
-                    let name = theme_name(theme, mode);
-                    if let Some(resolved) =
-                        self.opencode_named(&name, mode, path.display().to_string(), &mut watch)
-                    {
-                        return resolved;
-                    }
-                }
-            }
-        }
-
-        let mut configs: Vec<PathBuf> = Vec::new();
+        let mut env_and_repo_configs: Vec<PathBuf> = Vec::new();
         if let Some(path) = self
             .env
             .get("OPENCODE_TUI_CONFIG")
@@ -672,30 +841,75 @@ impl Ctx<'_> {
         {
             let path = PathBuf::from(path);
             watch.extend(path.parent().map(Path::to_path_buf));
-            configs.push(path);
+            env_and_repo_configs.push(path);
         }
         for name in CONFIG_NAMES {
-            configs.push(self.repo.join(name));
+            env_and_repo_configs.push(self.repo.join(name));
         }
+        let mut global_configs: Vec<PathBuf> = Vec::new();
         if let Some(dir) = self.opencode_dir() {
             for name in CONFIG_NAMES {
-                configs.push(dir.join(name));
+                global_configs.push(dir.join(name));
+            }
+        }
+        watch_files.extend(env_and_repo_configs.iter().cloned());
+        watch_files.extend(global_configs.iter().cloned());
+
+        let resolve_from_doc = |path: &Path,
+                                watch: &mut Vec<PathBuf>,
+                                watch_files: &mut Vec<PathBuf>|
+         -> Option<Resolved> {
+            let value = read_json_any(path)?;
+            let theme = value
+                .get("theme")
+                .or_else(|| value.get("tui").and_then(|tui| tui.get("theme")))?;
+            let mode = match value
+                .get("theme_mode")
+                .or_else(|| theme.get("mode"))
+                .and_then(Value::as_str)
+            {
+                Some("light") => Mode::Light,
+                Some("dark") => Mode::Dark,
+                _ => self.mode,
+            };
+            let name = theme_name(theme, mode);
+            if let Some(resolved) =
+                self.opencode_named(&name, mode, path.display().to_string(), watch, watch_files)
+            {
+                return Some(resolved);
+            }
+            if !name.trim().is_empty() {
+                return Some(self.unmapped_resolved(
+                    "opencode",
+                    &name,
+                    mode,
+                    watch.clone(),
+                    watch_files.clone(),
+                ));
+            }
+            None
+        };
+
+        for path in &env_and_repo_configs {
+            if let Some(resolved) = resolve_from_doc(path, &mut watch, &mut watch_files) {
+                return resolved;
             }
         }
 
-        for path in &configs {
-            let Some(value) = read_json_any(path) else {
-                continue;
-            };
-            let theme = value
-                .get("theme")
-                .or_else(|| value.get("tui").and_then(|tui| tui.get("theme")));
-            let Some(theme) = theme else { continue };
-            let name = theme_name(theme, self.mode);
-            if let Some(found) =
-                self.opencode_named(&name, self.mode, path.display().to_string(), &mut watch)
-            {
-                return found;
+        // Newest interactive state file wins: OpenCode v2 writes `cli.json`,
+        // while OpenCode v1 wrote `kv.json` under state or share.
+        let mut existing_states: Vec<PathBuf> =
+            state_paths.into_iter().filter(|p| p.is_file()).collect();
+        existing_states.sort_by_key(|p| std::cmp::Reverse(modified(p)));
+        for path in &existing_states {
+            if let Some(resolved) = resolve_from_doc(path, &mut watch, &mut watch_files) {
+                return resolved;
+            }
+        }
+
+        for path in &global_configs {
+            if let Some(resolved) = resolve_from_doc(path, &mut watch, &mut watch_files) {
+                return resolved;
             }
         }
 
@@ -703,6 +917,48 @@ impl Ctx<'_> {
             theme: agent_default("opencode", self.mode),
             source: "opencode:builtin".to_string(),
             watch: dedup(watch),
+            watch_files: dedup(watch_files),
+            unmapped: None,
+        }
+    }
+
+    fn resolved_named(
+        &self,
+        agent: &str,
+        name: &str,
+        mode: Mode,
+        watch: Vec<PathBuf>,
+        watch_files: Vec<PathBuf>,
+    ) -> Resolved {
+        let (theme, mapped) = named_theme_with_bg(agent, name, mode, self.terminal_bg);
+        Resolved {
+            theme,
+            source: if mapped {
+                format!("{agent}:{name}")
+            } else {
+                format!("{agent}:unmapped({name})")
+            },
+            watch: dedup(watch),
+            watch_files: dedup(watch_files),
+            unmapped: (!mapped).then(|| name.to_string()),
+        }
+    }
+
+    fn unmapped_resolved(
+        &self,
+        agent: &str,
+        name: &str,
+        mode: Mode,
+        watch: Vec<PathBuf>,
+        watch_files: Vec<PathBuf>,
+    ) -> Resolved {
+        let resolved_mode = implied_mode(name, mode);
+        Resolved {
+            theme: agent_default(agent, resolved_mode),
+            source: format!("{agent}:unmapped({name})"),
+            watch: dedup(watch),
+            watch_files: dedup(watch_files),
+            unmapped: Some(name.to_string()),
         }
     }
 
@@ -714,13 +970,16 @@ impl Ctx<'_> {
         mode: Mode,
         origin: String,
         watch: &mut Vec<PathBuf>,
+        watch_files: &mut Vec<PathBuf>,
     ) -> Option<Resolved> {
         // Explicit `system`/`ansi`: terminal-native colors, no custom file.
         if is_system(name) {
             return Some(Resolved {
-                theme: Theme::system(),
+                theme: Theme::ansi(self.terminal_bg),
                 source: format!("opencode:{origin}#{name}"),
                 watch: dedup(watch.clone()),
+                watch_files: dedup(watch_files.clone()),
+                unmapped: None,
             });
         }
         let mut candidates = Vec::new();
@@ -732,6 +991,7 @@ impl Ctx<'_> {
         let repo_themes = self.repo.join(".opencode").join("themes");
         candidates.push(repo_themes.join(format!("{name}.json")));
         watch.push(repo_themes);
+        watch_files.extend(candidates.iter().cloned());
 
         for path in candidates {
             if let Some(theme) = read_json(&path).and_then(|value| parse_custom(&value, mode)) {
@@ -739,6 +999,8 @@ impl Ctx<'_> {
                     theme,
                     source: format!("opencode:{}#{name}", path.display()),
                     watch: dedup(watch.clone()),
+                    watch_files: dedup(watch_files.clone()),
+                    unmapped: None,
                 });
             }
         }
@@ -746,6 +1008,8 @@ impl Ctx<'_> {
             theme,
             source: format!("opencode:{origin}#{name}"),
             watch: dedup(watch.clone()),
+            watch_files: dedup(watch_files.clone()),
+            unmapped: None,
         })
     }
 
@@ -763,8 +1027,10 @@ impl Ctx<'_> {
             self.repo.join(".claude").join("settings.local.json"),
             self.repo.join(".claude").join("settings.json"),
             config_dir.join("settings.json"),
+            config_dir.join(".claude.json"),
         ];
         configs.extend(self.home_path(".claude.json"));
+        let mut watch_files = configs.clone();
 
         for path in &configs {
             let Some(value) = read_json(path) else {
@@ -773,45 +1039,44 @@ impl Ctx<'_> {
             let Some(name) = value.get("theme").and_then(Value::as_str) else {
                 continue;
             };
-            let lowered = name.to_ascii_lowercase();
-            if let Some(slug) = lowered.strip_prefix("custom:") {
+            let trimmed = name.trim();
+            if trimmed
+                .get(..7)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("custom:"))
+            {
+                let slug = trimmed[7..].trim();
                 let themes_dir = config_dir.join("themes");
                 watch.push(themes_dir.clone());
-                let candidate = themes_dir.join(format!("{slug}.json"));
-                if let Some(theme) =
-                    read_json(&candidate).and_then(|value| parse_custom(&value, self.mode))
-                {
-                    return Resolved {
-                        theme,
-                        source: format!("claude:custom:{slug}"),
-                        watch: dedup(watch),
-                    };
+                let mut candidates = vec![themes_dir.join(format!("{slug}.json"))];
+                let slug_lower = slug.to_ascii_lowercase();
+                if slug_lower != slug {
+                    candidates.push(themes_dir.join(format!("{slug_lower}.json")));
                 }
-                // Unknown custom slug: fall back to the built-in palette.
-                return Resolved {
-                    theme: agent_default("claude", self.mode),
-                    source: format!("claude:{name}"),
-                    watch: dedup(watch),
-                };
+                watch_files.extend(candidates.iter().cloned());
+                for candidate in candidates {
+                    if let Some(theme) = read_json(&candidate)
+                        .and_then(|value| parse_claude_custom(&value, self.mode, self.terminal_bg))
+                    {
+                        return Resolved {
+                            theme,
+                            source: format!("claude:custom:{slug}"),
+                            watch: dedup(watch),
+                            watch_files: dedup(watch_files),
+                            unmapped: None,
+                        };
+                    }
+                }
+                return self.unmapped_resolved("claude", trimmed, self.mode, watch, watch_files);
             }
-            // `*ansi*` -> system (Reset); `*light*` -> light; shared preset;
-            // default -> `claude`.
-            let theme = if lowered.contains("ansi") {
-                Theme::system()
-            } else {
-                named_theme("claude", name, self.mode)
-            };
-            return Resolved {
-                theme,
-                source: format!("claude:{name}"),
-                watch: dedup(watch),
-            };
+            return self.resolved_named("claude", trimmed, self.mode, watch, watch_files);
         }
 
         Resolved {
             theme: agent_default("claude", self.mode),
             source: "claude:builtin".to_string(),
             watch: dedup(watch),
+            watch_files: dedup(watch_files),
+            unmapped: None,
         }
     }
 
@@ -824,37 +1089,50 @@ impl Ctx<'_> {
             configs.push(home.join("config.toml"));
             watch.push(home);
         }
+        let watch_files = configs.clone();
         for path in &configs {
             let Some(text) = read(path) else { continue };
             let Some(name) = toml_value(&text, "tui", "theme") else {
                 continue;
             };
-            let theme = named_theme("codex", &name, self.mode);
-            return Resolved {
-                theme,
-                source: format!("codex:{name}"),
-                watch: dedup(watch),
-            };
+            return self.resolved_named("codex", &name, self.mode, watch, watch_files);
         }
 
         Resolved {
             theme: agent_default("codex", self.mode),
             source: "codex:builtin".to_string(),
             watch: dedup(watch),
+            watch_files: dedup(watch_files),
+            unmapped: None,
         }
     }
 
-    // --- gemini ---
+    // --- gemini / qwen ---
 
     fn gemini(&self) -> Resolved {
-        let mut watch = vec![self.repo.join(".gemini")];
-        let mut configs = vec![self.repo.join(".gemini").join("settings.json")];
-        if let Some(home) = self.home_path(".gemini") {
+        self.gemini_like("gemini", ".gemini", "GEMINI_CLI_HOME")
+    }
+
+    fn qwen(&self) -> Resolved {
+        self.gemini_like("qwen", ".qwen", "QWEN_CODE_HOME")
+    }
+
+    fn gemini_like(&self, agent: &str, dir_name: &str, home_env: &str) -> Resolved {
+        let mut watch = vec![self.repo.join(dir_name)];
+        let mut configs = vec![self.repo.join(dir_name).join("settings.json")];
+        if let Some(home) = self
+            .env
+            .get(home_env)
+            .filter(|v| !v.is_empty())
+            .map(|dir| PathBuf::from(dir).join(dir_name))
+            .or_else(|| self.home_path(dir_name))
+        {
             configs.push(home.join("settings.json"));
             watch.push(home);
         }
+        let watch_files = configs.clone();
         for path in &configs {
-            let Some(value) = read_json(path) else {
+            let Some(value) = read_json_any(path) else {
                 continue;
             };
             let Some(ui) = value.get("ui") else { continue };
@@ -868,22 +1146,60 @@ impl Ctx<'_> {
             {
                 return Resolved {
                     theme,
-                    source: format!("gemini:custom:{name}"),
+                    source: format!("{agent}:custom:{name}"),
                     watch: dedup(watch),
+                    watch_files: dedup(watch_files),
+                    unmapped: None,
                 };
             }
-            let theme = named_theme("gemini", &name, self.mode);
-            return Resolved {
-                theme,
-                source: format!("gemini:{name}"),
-                watch: dedup(watch),
-            };
+            return self.resolved_named(agent, &name, self.mode, watch, watch_files);
         }
 
         Resolved {
-            theme: agent_default("gemini", self.mode),
-            source: "gemini:builtin".to_string(),
+            theme: agent_default(agent, self.mode),
+            source: format!("{agent}:builtin"),
             watch: dedup(watch),
+            watch_files: dedup(watch_files),
+            unmapped: None,
+        }
+    }
+
+    /// Resolve a user-registered agent from `$XDG_CONFIG_HOME/tinydiff/agents.toml`
+    /// (or `~/.config/tinydiff/agents.toml`).
+    fn custom_agent(&self, agent: &str) -> Option<Resolved> {
+        let agents_toml = self
+            .env_or_home("XDG_CONFIG_HOME", ".config")?
+            .join("tinydiff")
+            .join("agents.toml");
+        let text = read(&agents_toml)?;
+        let entry = parse_custom_agents(&text)
+            .into_iter()
+            .find(|e| normalize(&e.name) == normalize(agent))?;
+        let config_path = expand_tilde(&entry.config, self.home.as_deref(), self.repo);
+        let mut watch = vec![];
+        if let Some(parent) = config_path.parent() {
+            watch.push(parent.to_path_buf());
+        }
+        let watch_files = vec![config_path.clone()];
+        let theme_name = match entry.format.to_ascii_lowercase().as_str() {
+            "toml" => read(&config_path).and_then(|raw| {
+                let (sec, key) = entry.key.split_once('.').unwrap_or(("", &entry.key));
+                toml_value(&raw, sec, key)
+            }),
+            "yaml" | "yml" => read(&config_path).and_then(|raw| yaml_value(&raw, &entry.key)),
+            _ => read_json_any(&config_path)
+                .and_then(|val| json_dotted_get(&val, &entry.key).and_then(theme_name_field)),
+        };
+        if let Some(name) = theme_name {
+            Some(self.resolved_named(&entry.name, &name, self.mode, watch, watch_files))
+        } else {
+            Some(Resolved {
+                theme: agent_default("slate", self.mode),
+                source: format!("{}:builtin", entry.name),
+                watch: dedup(watch),
+                watch_files,
+                unmapped: None,
+            })
         }
     }
 
@@ -891,43 +1207,45 @@ impl Ctx<'_> {
 
     fn copilot(&self) -> Resolved {
         let mut watch = Vec::new();
+        let mut watch_files = Vec::new();
         if let Some(dir) = self.home_path(".copilot") {
             watch.push(dir.clone());
-            if let Some(name) = read_json(&dir.join("settings.json"))
-                .and_then(|value| value.get("theme").and_then(theme_name_field))
+            let path = dir.join("settings.json");
+            watch_files.push(path.clone());
+            if let Some(name) =
+                read_json(&path).and_then(|value| value.get("theme").and_then(theme_name_field))
             {
-                return Resolved {
-                    theme: named_theme("copilot", &name, self.mode),
-                    source: format!("copilot:{name}"),
-                    watch,
-                };
+                return self.resolved_named("copilot", &name, self.mode, watch, watch_files);
             }
         }
         Resolved {
             theme: agent_default("copilot", self.mode),
             source: format!("copilot:builtin:{}", mode_name(self.mode)),
             watch,
+            watch_files,
+            unmapped: None,
         }
     }
 
     fn cursor(&self) -> Resolved {
         let mut watch = Vec::new();
+        let mut watch_files = Vec::new();
         if let Some(dir) = self.home_path(".cursor") {
             watch.push(dir.clone());
-            if let Some(name) = read_json(&dir.join("cli-config.json"))
-                .and_then(|value| value.get("theme").and_then(theme_name_field))
+            let path = dir.join("cli-config.json");
+            watch_files.push(path.clone());
+            if let Some(name) =
+                read_json(&path).and_then(|value| value.get("theme").and_then(theme_name_field))
             {
-                return Resolved {
-                    theme: named_theme("cursor", &name, self.mode),
-                    source: format!("cursor:{name}"),
-                    watch,
-                };
+                return self.resolved_named("cursor", &name, self.mode, watch, watch_files);
             }
         }
         Resolved {
             theme: agent_default("cursor", self.mode),
             source: format!("cursor:builtin:{}", mode_name(self.mode)),
             watch,
+            watch_files,
+            unmapped: None,
         }
     }
 
@@ -942,6 +1260,7 @@ impl Ctx<'_> {
             configs.push(home.join("settings.json"));
             watch.push(home);
         }
+        let watch_files = configs.clone();
         for path in &configs {
             let Some(value) = read_json(path) else {
                 continue;
@@ -955,17 +1274,15 @@ impl Ctx<'_> {
             let Some(name) = value.get("theme").and_then(theme_name_field) else {
                 continue;
             };
-            return Resolved {
-                theme: named_theme("droid", &name, self.mode),
-                source: format!("droid:{name}"),
-                watch: dedup(watch),
-            };
+            return self.resolved_named("droid", &name, self.mode, watch, watch_files);
         }
 
         Resolved {
             theme: agent_default("droid", self.mode),
             source: "droid:builtin".to_string(),
             watch: dedup(watch),
+            watch_files: dedup(watch_files),
+            unmapped: None,
         }
     }
 
@@ -974,20 +1291,20 @@ impl Ctx<'_> {
             .env_or_home("CLINE_DATA_DIR", ".cline/data")
             .unwrap_or_else(|| PathBuf::from(".cline"));
         let watch = vec![dir.clone(), dir.join("settings")];
-        if let Some(name) = read_json(&dir.join("settings").join("global-settings.json"))
-            .and_then(|value| value.get("theme").and_then(theme_name_field))
+        let path = dir.join("settings").join("global-settings.json");
+        let watch_files = vec![path.clone()];
+        if let Some(name) =
+            read_json(&path).and_then(|value| value.get("theme").and_then(theme_name_field))
         {
-            return Resolved {
-                theme: named_theme("cline", &name, self.mode),
-                source: format!("cline:{name}"),
-                watch,
-            };
+            return self.resolved_named("cline", &name, self.mode, watch, watch_files);
         }
 
         Resolved {
             theme: agent_default("cline", self.mode),
             source: "cline:builtin".to_string(),
             watch,
+            watch_files,
+            unmapped: None,
         }
     }
 
@@ -998,6 +1315,7 @@ impl Ctx<'_> {
             configs.push(home);
             watch.extend(self.home.clone());
         }
+        let watch_files = configs.clone();
 
         let mut name = self.env.get("AIDER_CODE_THEME").map(str::to_string);
         let mut light = truthy(self.env, "AIDER_LIGHT_MODE");
@@ -1016,14 +1334,15 @@ impl Ctx<'_> {
             (_, Some(true)) => Mode::Dark,
             _ => self.mode,
         };
-        let theme = match name.as_deref() {
-            Some(name) => named_theme("aider", name, mode),
-            None => agent_default("aider", mode),
-        };
+        if let Some(name) = name.as_deref() {
+            return self.resolved_named("aider", name, mode, watch, watch_files);
+        }
         Resolved {
-            theme,
-            source: name_or_builtin(name.as_deref(), "aider"),
+            theme: agent_default("aider", mode),
+            source: name_or_builtin(None, "aider"),
             watch: dedup(watch),
+            watch_files: dedup(watch_files),
+            unmapped: None,
         }
     }
 }
@@ -1035,32 +1354,97 @@ fn name_or_builtin(name: Option<&str>, agent: &str) -> String {
     }
 }
 
-/// An agent's named theme: `system`/`ansi`, a shared preset, else the agent
-/// default in the mode the name implies.
-fn named_theme(agent: &str, name: &str, mode: Mode) -> Theme {
-    if is_system(name) {
-        return Theme::system();
+/// Infer an explicit dark/light mode from a theme name, falling back to
+/// `fallback` for `auto`, unset, or neutral names.
+fn implied_mode(name: &str, fallback: Mode) -> Mode {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("dark") {
+        Mode::Dark
+    } else if lower.contains("light")
+        && !lower.contains("night")
+        && !lower.contains("twilight")
+        && !lower.contains("highlight")
+        && !lower.contains("moonlight")
+        && !lower.contains("daylight")
+        && !lower.contains("sunlight")
+    {
+        Mode::Light
+    } else {
+        fallback
     }
-    preset(name, mode).unwrap_or_else(|| {
-        if name.to_ascii_lowercase().contains("light") {
-            agent_default(agent, Mode::Light)
-        } else {
-            agent_default(agent, mode)
-        }
-    })
 }
 
-const CONFIG_NAMES: [&str; 4] = ["tui.json", "tui.jsonc", "opencode.json", "opencode.jsonc"];
+/// Apply a color-blind-safe (blue/orange) added/removed pair to a theme.
+fn with_daltonized(mut theme: Theme, mode: Mode) -> Theme {
+    let (added, removed) = match mode {
+        Mode::Dark => (rgb(0x5ea1ff), rgb(0xff9e57)),
+        Mode::Light => (rgb(0x0969da), rgb(0xc2410c)),
+    };
+    theme.added = added;
+    theme.added_bg = mix_color(theme.bg, added, 0.13);
+    theme.added_word_bg = mix_color(theme.bg, added, 0.30);
+    theme.removed = removed;
+    theme.removed_bg = mix_color(theme.bg, removed, 0.12);
+    theme.removed_word_bg = mix_color(theme.bg, removed, 0.28);
+    theme
+}
+
+fn named_theme_with_bg(
+    agent: &str,
+    name: &str,
+    mode: Mode,
+    terminal_bg: Option<(u8, u8, u8)>,
+) -> (Theme, bool) {
+    let lower = name.to_ascii_lowercase();
+    if is_system(name) || lower.contains("ansi") {
+        return (Theme::ansi(terminal_bg), true);
+    }
+    let resolved_mode = implied_mode(name, mode);
+    let norm = normalize(name);
+    let daltonized = lower.contains("daltonized");
+    if matches!(
+        norm.as_str(),
+        "default" | "auto" | "dark" | "light" | "darkdaltonized" | "lightdaltonized"
+    ) {
+        let theme = agent_default(agent, resolved_mode);
+        let theme = if daltonized {
+            with_daltonized(theme, resolved_mode)
+        } else {
+            theme
+        };
+        return (theme, true);
+    }
+    let (theme, mapped) = match preset(name, resolved_mode) {
+        Some(theme) => (theme, true),
+        None => (agent_default(agent, resolved_mode), false),
+    };
+    let theme = if daltonized {
+        with_daltonized(theme, resolved_mode)
+    } else {
+        theme
+    };
+    (theme, mapped)
+}
+
+const CONFIG_NAMES: [&str; 6] = [
+    "cli.json",
+    "cli.jsonc",
+    "tui.json",
+    "tui.jsonc",
+    "opencode.json",
+    "opencode.jsonc",
+];
 
 // --- theme name extraction -------------------------------------------------
 
-/// A theme field can be a plain name or `{"dark": ..., "light": ...}`.
+/// A theme field can be a plain name, `{"name": ...}` (`cli.json`), or `{"dark": ..., "light": ...}`.
 fn theme_name(value: &Value, mode: Mode) -> String {
     match value {
         Value::String(name) => name.clone(),
         Value::Object(map) => {
             let key = mode_name(mode);
             map.get(key)
+                .or_else(|| map.get("name"))
                 .or_else(|| map.get("default"))
                 .and_then(Value::as_str)
                 .unwrap_or_default()
@@ -1093,6 +1477,80 @@ fn theme_name_field(value: &Value) -> Option<String> {
 }
 
 // --- custom themes ---------------------------------------------------------
+
+/// Parse a Claude Code custom theme (`~/.claude/themes/<slug>.json`):
+/// `{ "name": "...", "base": "dark|light|...", "overrides": { "claude": "#...", ... } }`.
+fn parse_claude_custom(
+    value: &Value,
+    fallback_mode: Mode,
+    terminal_bg: Option<(u8, u8, u8)>,
+) -> Option<Theme> {
+    let overrides = value.get("overrides").and_then(Value::as_object)?;
+    let base_name = value
+        .get("base")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("dark");
+    let base_mode = implied_mode(base_name, fallback_mode);
+    let (mut theme, _) = named_theme_with_bg("claude", base_name, base_mode, terminal_bg);
+
+    let color_for = |key: &str| -> Option<Color> {
+        overrides
+            .get(key)
+            .and_then(Value::as_str)
+            .and_then(parse_color)
+    };
+
+    if let Some(c) = color_for("claude") {
+        theme.accent = c;
+        theme.bg_selected = mix_color(theme.bg, c, 0.14);
+    }
+    if let Some(c) = color_for("text") {
+        theme.text = c;
+    }
+    if let Some(c) = color_for("inactive") {
+        theme.text_muted = c;
+    }
+    if let Some(c) = color_for("subtle") {
+        theme.border = c;
+    }
+    if let Some(c) = color_for("success") {
+        theme.added = c;
+        theme.added_bg = mix_color(theme.bg, c, 0.13);
+        theme.added_word_bg = mix_color(theme.bg, c, 0.30);
+    }
+    if let Some(c) = color_for("error") {
+        theme.removed = c;
+        theme.removed_bg = mix_color(theme.bg, c, 0.12);
+        theme.removed_word_bg = mix_color(theme.bg, c, 0.28);
+    }
+    if let Some(c) = color_for("diffAdded") {
+        theme.added_bg = c;
+        theme.added_word_bg = mix_color(c, theme.added, 0.30);
+    }
+    if let Some(c) = color_for("diffRemoved") {
+        theme.removed_bg = c;
+        theme.removed_word_bg = mix_color(c, theme.removed, 0.30);
+    }
+    if let Some(c) = color_for("diffAddedWord") {
+        theme.added_word_bg = c;
+    }
+    if let Some(c) = color_for("diffRemovedWord") {
+        theme.removed_word_bg = c;
+    }
+    if let Some(c) = color_for("userMessageBackground") {
+        theme.bg_panel = c;
+    }
+    if let Some(c) = color_for("selectionBg") {
+        theme.bg_selected = c;
+    }
+    if let Some(c) = color_for("suggestion") {
+        theme.syntax_keyword = c;
+    }
+
+    Some(theme)
+}
 
 /// Parse an OpenCode-style custom theme: `defs` plus `theme` tokens
 /// (`background`, `backgroundPanel`, `text`, `textMuted`, `primary`,
@@ -1189,7 +1647,7 @@ fn token_color(
             if normalize(trimmed) == "none" {
                 return Some(Color::Reset);
             }
-            if let Some(color) = parse_hex(trimmed) {
+            if let Some(color) = parse_color(trimmed) {
                 return Some(color);
             }
             // A `defs` reference.
@@ -1233,7 +1691,7 @@ fn read_json_any(path: &Path) -> Option<Value> {
 }
 
 /// Strip `//` line comments and `/* */` block comments, string-aware.
-fn strip_jsonc(text: &str) -> String {
+pub(crate) fn strip_jsonc(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     let mut in_string = false;
@@ -1411,6 +1869,83 @@ fn yaml_flag(text: &str, key: &str) -> Option<bool> {
         "false" | "no" | "off" | "0" => Some(false),
         _ => None,
     }
+}
+
+struct CustomAgentEntry {
+    name: String,
+    config: String,
+    key: String,
+    format: String,
+}
+
+fn parse_custom_agents(text: &str) -> Vec<CustomAgentEntry> {
+    let mut out = Vec::new();
+    let mut name: Option<String> = None;
+    let mut config: Option<String> = None;
+    let mut key: Option<String> = None;
+    let mut format = "json".to_string();
+    let flush = |out: &mut Vec<CustomAgentEntry>,
+                 name: &mut Option<String>,
+                 config: &mut Option<String>,
+                 key: &mut Option<String>,
+                 format: &mut String| {
+        if let (Some(n), Some(c), Some(k)) = (name.take(), config.take(), key.take()) {
+            out.push(CustomAgentEntry {
+                name: n,
+                config: c,
+                key: k,
+                format: std::mem::replace(format, "json".to_string()),
+            });
+        } else {
+            *name = None;
+            *config = None;
+            *key = None;
+            *format = "json".to_string();
+        }
+    };
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line == "[[agent]]" {
+            flush(&mut out, &mut name, &mut config, &mut key, &mut format);
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let val = unquote(strip_inline_comment(v.trim())).to_string();
+            match k.trim() {
+                "name" => name = Some(val),
+                "config" => config = Some(val),
+                "key" => key = Some(val),
+                "format" => format = val,
+                _ => {}
+            }
+        }
+    }
+    flush(&mut out, &mut name, &mut config, &mut key, &mut format);
+    out
+}
+
+fn expand_tilde(raw: &str, home: Option<&Path>, repo: &Path) -> PathBuf {
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        if let Some(h) = home {
+            return h.join(rest);
+        }
+    }
+    let p = PathBuf::from(raw);
+    if p.is_absolute() {
+        p
+    } else {
+        repo.join(p)
+    }
+}
+
+fn json_dotted_get<'a>(mut value: &'a Value, path: &str) -> Option<&'a Value> {
+    for seg in path.split('.').filter(|s| !s.is_empty()) {
+        value = value.get(seg)?;
+    }
+    Some(value)
 }
 
 // --- tests -----------------------------------------------------------------

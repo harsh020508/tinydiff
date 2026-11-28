@@ -9,17 +9,21 @@ use super::{
     AgentError, HookSpec, InstallReport, StdoutProtocol, VerifyStatus,
 };
 
-const EVENTS: [&str; 2] = ["SessionStart", "SessionEnd"];
+const EVENTS: [&str; 3] = ["SessionStart", "BeforeAgent", "SessionEnd"];
 
 pub struct Gemini;
 
 fn config(ctx: &AdapterContext) -> PathBuf {
-    ctx.path(".gemini/settings.json")
+    ctx.gemini_dir().join("settings.json")
 }
 
 fn specs() -> Vec<HookSpec> {
     vec![
         HookSpec::new("SessionStart", "start")
+            .matcher("*")
+            .name("tinydiff")
+            .timeout(2000),
+        HookSpec::new("BeforeAgent", "turn-start")
             .matcher("*")
             .name("tinydiff")
             .timeout(2000),
@@ -40,7 +44,7 @@ impl AgentAdapter for Gemini {
     }
 
     fn detect(&self, ctx: &AdapterContext) -> bool {
-        ctx.path(".gemini").is_dir()
+        ctx.gemini_dir().is_dir()
     }
 
     fn stdout_protocol(&self) -> StdoutProtocol {

@@ -90,7 +90,8 @@ pub fn run(app: &mut App, terminal: &mut DefaultTerminal) -> io::Result<()> {
     // Universal automatic theme engine: resolve from the paired agent and
     // watch every parent directory that can influence it.
     app.refresh_theme();
-    let theme_watch = watcher::spawn_theme_watch(app.theme_watch_dirs(), events);
+    let theme_watch =
+        watcher::spawn_theme_watch_targets(app.theme_watch_dirs(), app.theme_watch_files(), events);
 
     for job in app.request_initial_refresh() {
         let _ = jobs.send(job);
@@ -122,9 +123,13 @@ pub fn run(app: &mut App, terminal: &mut DefaultTerminal) -> io::Result<()> {
                     if !theme_event {
                         app.refresh_theme();
                     }
-                    theme_watch.retarget(app.theme_watch_dirs());
+                    theme_watch.retarget_targets(app.theme_watch_dirs(), app.theme_watch_files());
                 }
-                true
+                if theme_event {
+                    app.take_redraw()
+                } else {
+                    true
+                }
             }
             Err(RecvTimeoutError::Timeout) => {
                 for job in app.tick() {
@@ -153,6 +158,11 @@ fn spawn_input(events: Sender<Event>) {
             }
             Ok(TerminalEvent::Resize(cols, rows)) => {
                 if events.send(Event::Resize(cols, rows)).is_err() {
+                    break;
+                }
+            }
+            Ok(TerminalEvent::FocusGained) => {
+                if events.send(Event::ThemeChanged).is_err() {
                     break;
                 }
             }

@@ -122,7 +122,7 @@ test('launcher reports a missing optional dependency', { skip: SKIP }, (t) => {
     result.stderr,
     new RegExp(`optional dependency ${PACKAGES[PLATFORM]} is missing`)
   );
-  assert.match(result.stderr, /npm install -g tinydiff/);
+  assert.match(result.stderr, /npm i -g @tinydiff\/cli/);
 });
 
 test('launcher reports a package without a binary', { skip: SKIP }, (t) => {
@@ -132,5 +132,5 @@ test('launcher reports a package without a binary', { skip: SKIP }, (t) => {
 
   assert.equal(result.status, 1);
   assert.match(result.stderr, /does not contain bin\//);
-  assert.match(result.stderr, /reinstall with `npm install -g tinydiff`/i);
+  assert.match(result.stderr, /reinstall with `npm i -g @tinydiff\/cli`/i);
 });

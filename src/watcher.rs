@@ -6,11 +6,13 @@
 //! through the repository's ignore rules so `target/`, `node_modules/` and
 //! `.git/objects` never flood the UI.
 
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, RwLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use notify::{RecursiveMode, Watcher};
@@ -33,16 +35,31 @@ pub enum WatchCommand {
     Retarget(PathBuf),
 }
 
+/// Target set for the theme watcher: parent directories + optional file allow-list.
+#[derive(Clone, Debug, Default)]
+pub struct ThemeWatchTarget {
+    pub dirs: Vec<PathBuf>,
+    pub files: Vec<PathBuf>,
+}
+
 /// Handle for retargeting the theme watcher without restarting threads.
 #[derive(Clone, Debug)]
 pub struct ThemeWatchHandle {
-    commands: Sender<Vec<PathBuf>>,
+    commands: Sender<ThemeWatchTarget>,
 }
 
 impl ThemeWatchHandle {
     /// Replace the watched parent directories of agent config/state files.
     pub fn retarget(&self, dirs: Vec<PathBuf>) {
-        let _ = self.commands.send(dirs);
+        let _ = self.commands.send(ThemeWatchTarget {
+            dirs,
+            files: Vec::new(),
+        });
+    }
+
+    /// Replace both the watched directories and the file allow-list.
+    pub fn retarget_targets(&self, dirs: Vec<PathBuf>, files: Vec<PathBuf>) {
+        let _ = self.commands.send(ThemeWatchTarget { dirs, files });
     }
 }
 
@@ -75,23 +92,83 @@ pub fn spawn(root: PathBuf, focus: Option<FocusWatch>, events: Sender<Event>) ->
 /// [`Event::ThemeChanged`]. The directory set can be retargeted when
 /// `focus.json` switches agent or repo.
 pub fn spawn_theme_watch(dirs: Vec<PathBuf>, events: Sender<Event>) -> ThemeWatchHandle {
-    let (commands, receiver) = mpsc::channel::<Vec<PathBuf>>();
-    thread::spawn(move || theme_watch_loop(dirs, receiver, events));
+    spawn_theme_watch_targets(dirs, Vec::new(), events)
+}
+
+/// Watch agent config/state directories with an optional file allow-list and
+/// a 2-second metadata safety poll.
+pub fn spawn_theme_watch_targets(
+    dirs: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+    events: Sender<Event>,
+) -> ThemeWatchHandle {
+    let (commands, receiver) = mpsc::channel::<ThemeWatchTarget>();
+    let initial = ThemeWatchTarget { dirs, files };
+    thread::spawn(move || theme_watch_loop(initial, receiver, events));
     ThemeWatchHandle { commands }
 }
 
+const THEME_POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+fn file_names_for(files: &[PathBuf]) -> Vec<OsString> {
+    let mut names: Vec<OsString> = files
+        .iter()
+        .filter_map(|p| p.file_name().map(|n| n.to_os_string()))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn is_relevant_theme_path(path: &Path, allowed_names: &[OsString]) -> bool {
+    if allowed_names.is_empty() {
+        return true;
+    }
+    if let Some(name) = path.file_name() {
+        if name == "themes" || allowed_names.iter().any(|n| n == name) {
+            return true;
+        }
+    }
+    path.extension().and_then(|e| e.to_str()) == Some("json")
+        && path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            == Some("themes")
+}
+
+fn file_signature(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    Some((modified, meta.len()))
+}
+
+fn snapshot_signatures(files: &[PathBuf]) -> HashMap<PathBuf, Option<(SystemTime, u64)>> {
+    files
+        .iter()
+        .map(|p| (p.clone(), file_signature(p)))
+        .collect()
+}
+
 fn theme_watch_loop(
-    initial: Vec<PathBuf>,
-    commands: mpsc::Receiver<Vec<PathBuf>>,
+    initial: ThemeWatchTarget,
+    commands: mpsc::Receiver<ThemeWatchTarget>,
     events: Sender<Event>,
 ) {
+    let allowed: Arc<RwLock<Vec<OsString>>> = Arc::new(RwLock::new(file_names_for(&initial.files)));
+    let allowed_cb = Arc::clone(&allowed);
     let sender = events.clone();
     let mut debouncer = match new_debouncer(
         DEBOUNCE,
         move |result: notify_debouncer_mini::DebounceEventResult| {
-            // Any activity in a watched theme directory means re-resolve.
             let relevant = match result {
-                Ok(debounced) => !debounced.is_empty(),
+                Ok(debounced) => {
+                    let guard = allowed_cb.read().ok();
+                    let names = guard.as_deref().map(Vec::as_slice).unwrap_or(&[]);
+                    debounced
+                        .iter()
+                        .any(|ev| is_relevant_theme_path(&ev.path, names))
+                }
                 Err(_) => true,
             };
             if relevant {
@@ -107,12 +184,43 @@ fn theme_watch_loop(
     };
 
     let mut watched: Vec<PathBuf> = Vec::new();
-    apply_theme_dirs(&mut debouncer, &mut watched, initial);
+    let mut tracked_files = initial.files;
+    let mut signatures = snapshot_signatures(&tracked_files);
+    apply_theme_dirs(&mut debouncer, &mut watched, initial.dirs);
 
-    // Block on commands; a `recv_timeout` also lets us... nothing else to do.
-    while let Ok(next) = commands.recv() {
-        apply_theme_dirs(&mut debouncer, &mut watched, next);
+    loop {
+        match commands.recv_timeout(THEME_POLL_INTERVAL) {
+            Ok(next) => {
+                if let Ok(mut guard) = allowed.write() {
+                    *guard = file_names_for(&next.files);
+                }
+                tracked_files = next.files;
+                signatures = snapshot_signatures(&tracked_files);
+                apply_theme_dirs(&mut debouncer, &mut watched, next.dirs);
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                if !tracked_files.is_empty() {
+                    let next_sigs = snapshot_signatures(&tracked_files);
+                    if next_sigs != signatures {
+                        signatures = next_sigs;
+                        let _ = events.send(Event::ThemeChanged);
+                    }
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
     }
+}
+
+fn nearest_existing_ancestor(path: &Path) -> Option<PathBuf> {
+    let mut cur = path;
+    while !cur.as_os_str().is_empty() {
+        if cur.is_dir() {
+            return Some(cur.to_path_buf());
+        }
+        cur = cur.parent()?;
+    }
+    None
 }
 
 fn apply_theme_dirs(
@@ -120,11 +228,12 @@ fn apply_theme_dirs(
     watched: &mut Vec<PathBuf>,
     next: Vec<PathBuf>,
 ) {
-    // Only watch directories that exist; parents that appear later are picked
-    // up on the next retarget.
+    // Watch existing directories, or the nearest existing ancestor so first-time
+    // creation of `~/.config/opencode` or `~/.claude/themes` is still observed.
     let mut effective: Vec<PathBuf> = next
         .into_iter()
-        .filter(|dir| !dir.as_os_str().is_empty() && dir.is_dir())
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .filter_map(|dir| nearest_existing_ancestor(&dir))
         .collect();
     effective.sort();
     effective.dedup();
@@ -206,7 +315,7 @@ fn watch_loop(root: PathBuf, commands: mpsc::Receiver<WatchCommand>, events: Sen
     };
 
     let mut current = root;
-    let mut watched = watch_repo(&mut debouncer, &current);
+    let mut watched = watch_repo(&mut debouncer, &current, &events);
     while let Ok(command) = commands.recv() {
         match command {
             WatchCommand::Retarget(next) => {
@@ -222,7 +331,7 @@ fn watch_loop(root: PathBuf, commands: mpsc::Receiver<WatchCommand>, events: Sen
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     *filter = IgnoreFilter::new(&next);
                 }
-                watched = watch_repo(&mut debouncer, &next);
+                watched = watch_repo(&mut debouncer, &next, &events);
                 current = next;
                 let _ = events.send(Event::Fs);
             }
@@ -233,15 +342,33 @@ fn watch_loop(root: PathBuf, commands: mpsc::Receiver<WatchCommand>, events: Sen
 fn watch_repo(
     debouncer: &mut notify_debouncer_mini::Debouncer<notify::RecommendedWatcher>,
     root: &Path,
+    events: &Sender<Event>,
 ) -> Vec<PathBuf> {
     let mut watched = Vec::new();
-    if debouncer
-        .watcher()
-        .watch(root, RecursiveMode::Recursive)
-        .is_ok()
-    {
-        watched.push(root.to_path_buf());
+    let mut watch_error: Option<String> = None;
+
+    // Walk only non-ignored directories so `node_modules/` and `target/` never
+    // consume OS watch handles (e.g. Linux inotify user_watches).
+    let walker = ignore::WalkBuilder::new(root)
+        .hidden(false)
+        .filter_entry(|entry| entry.file_name() != ".git")
+        .build();
+    for entry in walker.flatten() {
+        if entry.file_type().is_some_and(|ft| ft.is_dir()) {
+            let dir = entry.path().to_path_buf();
+            match debouncer.watcher().watch(&dir, RecursiveMode::NonRecursive) {
+                Ok(()) => watched.push(dir),
+                Err(err) if watch_error.is_none() => {
+                    watch_error = Some(err.to_string());
+                }
+                Err(_) => {}
+            }
+        }
     }
+    if let Some(err) = watch_error {
+        let _ = events.send(Event::Notice(format!("repo watcher limit hit: {err}")));
+    }
+
     for git_file in [".git/HEAD", ".git/index", ".git/packed-refs"] {
         let path = root.join(git_file);
         if path.exists()

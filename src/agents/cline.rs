@@ -25,7 +25,7 @@ fn chain_path(ctx: &AdapterContext) -> PathBuf {
 }
 
 fn script(binary: &std::path::Path) -> String {
-    let command = signal_command(binary, "cline", "start");
+    let command = signal_command(binary, "cline", "turn-start");
     format!(
         "#!/usr/bin/env sh\n{MARKER}\n\
          [ -x \"$(dirname \"$0\")/TaskStart.tinydiff-chain\" ] && \\\n\

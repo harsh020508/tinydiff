@@ -1,5 +1,5 @@
 {
-  "name": "tinydiff",
+  "name": "@tinydiff/cli",
   "version": "0.1.0",
   "description": "The compact live diff rail from ChatGPT/T3 Code, native in any terminal",
   "bin": {

@@ -11,6 +11,7 @@
 
 pub mod agents;
 pub mod app;
+pub mod checkpoint;
 pub mod clipboard;
 pub mod event;
 pub mod git;
@@ -19,6 +20,7 @@ pub mod launcher;
 pub mod patch;
 pub mod session;
 pub mod signal;
+pub mod terminal_colors;
 pub mod theme;
 pub mod ui;
 pub mod watcher;

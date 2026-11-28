@@ -35,6 +35,7 @@ fn window_key_wt_rail_adopts_opencode_default_focus_and_reloads_theme() {
         repo_root: repo.to_string_lossy().into_owned(),
         agent: "opencode".to_string(),
         session_id: None,
+        turn_checkpoint: None,
         window_key: "default".to_string(),
         updated_at: 1_795_860_000,
     };
@@ -100,6 +101,7 @@ fn window_key_mismatch_without_default_is_ignored() {
         repo_root: "/tmp/x".to_string(),
         agent: "opencode".to_string(),
         session_id: None,
+        turn_checkpoint: None,
         window_key: "kitty-999".to_string(),
         updated_at: 1,
     };
@@ -131,6 +133,7 @@ fn q_dismissal_still_holds_for_adopted_default_focus() {
         repo_root: repo.to_string_lossy().into_owned(),
         agent: "opencode".to_string(),
         session_id: None,
+        turn_checkpoint: None,
         window_key: "default".to_string(),
         updated_at: u64::MAX,
     };

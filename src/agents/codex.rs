@@ -10,17 +10,20 @@ use super::{
     AgentError, HookSpec, InstallReport, StdoutProtocol, VerifyStatus,
 };
 
-const EVENTS: [&str; 2] = ["SessionStart", "SessionEnd"];
+const EVENTS: [&str; 3] = ["SessionStart", "UserPromptSubmit", "SessionEnd"];
 
 pub struct Codex;
 
 fn config(ctx: &AdapterContext) -> PathBuf {
-    ctx.path(".codex/hooks.json")
+    ctx.codex_dir().join("hooks.json")
 }
 
 fn specs() -> Vec<HookSpec> {
     vec![
         HookSpec::new("SessionStart", "start")
+            .name("tinydiff")
+            .with_command_windows(),
+        HookSpec::new("UserPromptSubmit", "turn-start")
             .name("tinydiff")
             .with_command_windows(),
         HookSpec::new("SessionEnd", "end")
@@ -39,7 +42,7 @@ impl AgentAdapter for Codex {
     }
 
     fn detect(&self, ctx: &AdapterContext) -> bool {
-        ctx.path(".codex").is_dir()
+        ctx.codex_dir().is_dir()
     }
 
     fn stdout_protocol(&self) -> StdoutProtocol {
@@ -53,7 +56,7 @@ impl AgentAdapter for Codex {
             id: self.id(),
             files: vec![path],
             changed,
-            note: None,
+            note: Some("approve the hook once in Codex `/hooks`".to_string()),
         })
     }
 

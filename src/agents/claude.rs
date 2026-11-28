@@ -10,12 +10,17 @@ use super::{
     AgentError, HookSpec, InstallReport, StdoutProtocol, VerifyStatus,
 };
 
-const EVENTS: [&str; 3] = ["SessionStart", "CwdChanged", "SessionEnd"];
+const EVENTS: [&str; 4] = [
+    "SessionStart",
+    "CwdChanged",
+    "UserPromptSubmit",
+    "SessionEnd",
+];
 
 pub struct Claude;
 
 fn config(ctx: &AdapterContext) -> PathBuf {
-    ctx.path(".claude/settings.json")
+    ctx.claude_dir().join("settings.json")
 }
 
 fn specs() -> Vec<HookSpec> {
@@ -25,6 +30,10 @@ fn specs() -> Vec<HookSpec> {
             .timeout(5)
             .with_command_windows(),
         HookSpec::new("CwdChanged", "cwd")
+            .name("tinydiff")
+            .timeout(5)
+            .with_command_windows(),
+        HookSpec::new("UserPromptSubmit", "turn-start")
             .name("tinydiff")
             .timeout(5)
             .with_command_windows(),
@@ -45,7 +54,7 @@ impl AgentAdapter for Claude {
     }
 
     fn detect(&self, ctx: &AdapterContext) -> bool {
-        ctx.path(".claude").is_dir()
+        ctx.claude_dir().is_dir()
     }
 
     fn stdout_protocol(&self) -> StdoutProtocol {

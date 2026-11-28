@@ -7,7 +7,7 @@ use super::{
     AgentError, FlatSpec, InstallReport, StdoutProtocol, VerifyStatus,
 };
 
-const EVENTS: [&str; 2] = ["sessionStart", "sessionEnd"];
+const EVENTS: [&str; 3] = ["sessionStart", "beforeSubmitPrompt", "sessionEnd"];
 
 pub struct Cursor;
 
@@ -18,6 +18,7 @@ fn config(ctx: &AdapterContext) -> PathBuf {
 fn specs() -> Vec<FlatSpec> {
     vec![
         FlatSpec::new("sessionStart", "start", false),
+        FlatSpec::new("beforeSubmitPrompt", "turn-start", false),
         FlatSpec::new("sessionEnd", "end", false),
     ]
 }
