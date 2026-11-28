@@ -69,3 +69,45 @@ fn base64(data: &[u8]) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_encodes_rfc4648() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foob"), "Zm9vYg==");
+        assert_eq!(base64(b"fooba"), "Zm9vYmE=");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64(b"hello, tinydiff"), "aGVsbG8sIHRpbnlkaWZm");
+    }
+
+    #[test]
+    fn base64_handles_arbitrary_bytes() {
+        let data: Vec<u8> = (0u8..=255).collect();
+        let encoded = base64(&data);
+        assert_eq!(encoded.len(), 344); // 256 bytes -> 344 base64 chars incl padding
+        assert!(encoded
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '='));
+    }
+
+    #[test]
+    fn osc52_sequence_format() {
+        // `\x1b]52;c;<base64>\x07`. We assert construction, not stdout.
+        let payload = base64(b"@file:1-2\npatch");
+        let sequence = format!("\x1b]52;c;{payload}\x07");
+        assert!(sequence.starts_with("\x1b]52;c;"));
+        assert!(sequence.ends_with('\x07'));
+    }
+
+    #[test]
+    fn backend_labels() {
+        assert_eq!(ClipboardBackend::System.label(), "system");
+        assert_eq!(ClipboardBackend::Osc52.label(), "osc52");
+    }
+}

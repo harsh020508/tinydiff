@@ -20,7 +20,7 @@ pub const MAX_FILE_BYTES: u64 = 512 * 1024;
 const CONTEXT_LINES: &str = "2";
 
 /// Untracked files are capped at this many lines (`note: truncated`).
-pub const UNTRACKED_LINE_CAP: usize = 200;
+pub const UNTRACKED_LINE_CAP: usize = 2000;
 
 /// The three review scopes cycled with `Tab`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -222,8 +222,9 @@ impl Repo {
     pub fn open<P: AsRef<Path>>(start: P) -> Result<Self, GitError> {
         let start = start.as_ref();
         let output = Command::new("git")
-            .arg("-C")
-            .arg(start)
+            .current_dir(start)
+            .arg("-c")
+            .arg("core.quotepath=false")
             .args(["rev-parse", "--show-toplevel"])
             .stdin(Stdio::null())
             .output()
@@ -300,8 +301,9 @@ impl Repo {
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new("git");
         command
-            .arg("-C")
-            .arg(&self.root)
+            .current_dir(&self.root)
+            .arg("-c")
+            .arg("core.quotepath=false")
             .args(args)
             .stdin(Stdio::null());
         command
