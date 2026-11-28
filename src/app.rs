@@ -180,6 +180,8 @@ pub struct App {
     theme_watch: Vec<PathBuf>,
     /// Terminal kind for native pane-resize (`[`/`]`).
     pub terminal: crate::launcher::TerminalKind,
+    /// Current agent session ID for multi-session switching.
+    pub current_session_id: Option<String>,
     head: Option<String>,
     head_changed_at: Option<Instant>,
     had_dirty: bool,
@@ -243,6 +245,7 @@ impl App {
             theme_source: "builtin".to_string(),
             theme_watch: Vec::new(),
             terminal: crate::launcher::detect(&crate::session::EnvSnapshot::from_process()),
+            current_session_id: None,
             head: None,
             head_changed_at: None,
             had_dirty: false,
@@ -1070,24 +1073,55 @@ impl App {
             }
         }
         let root = PathBuf::from(&focus.repo_root);
-        if root == self.root {
-            if self.agent.as_deref() != Some(focus.agent.as_str()) {
+
+        // Check if we're on the same repo AND session
+        let same_repo = root == self.root;
+        let same_agent = self.agent.as_deref() == Some(focus.agent.as_str());
+        let same_session = self.current_session_id.as_ref() == focus.session_id.as_ref();
+
+        if same_repo && same_agent && same_session {
+            // No meaningful change, stay put
+            return Vec::new();
+        }
+
+        if same_repo && !same_session {
+            // Same repo but different session: update session_id and agent, reset state
+            self.current_session_id = focus.session_id.clone();
+            if !same_agent {
                 self.agent = Some(focus.agent.clone());
                 self.dirty = true;
             }
-            // Keep the visible tab in sync even when the repo did not change,
-            // so the header badge reflects the agent that just signalled.
+            // Keep the visible tab in sync
             if let Some(tab) = self.tabs.first_mut() {
                 if tab.agent.as_deref() != Some(focus.agent.as_str()) {
                     tab.agent = Some(focus.agent);
                     self.dirty = true;
                 }
             }
-            // Agent switched on the same repo: re-resolve + retarget theme.
+            // Session or agent switched: re-resolve + retarget theme, refresh diffs
+            self.refresh_theme();
+            let mut jobs = Vec::new();
+            self.schedule_refresh(&mut jobs);
+            return jobs;
+        }
+
+        if same_repo {
+            // Same repo, same session, different agent
+            self.agent = Some(focus.agent.clone());
+            self.dirty = true;
+            if let Some(tab) = self.tabs.first_mut() {
+                if tab.agent.as_deref() != Some(focus.agent.as_str()) {
+                    tab.agent = Some(focus.agent);
+                    self.dirty = true;
+                }
+            }
+            // Agent switched: re-resolve + retarget theme
             self.refresh_theme();
             return Vec::new();
         }
 
+        // Different repo: switch tabs
+        self.current_session_id = focus.session_id.clone();
         self.save_tab();
         match self.tabs.iter().position(|tab| tab.root == root) {
             Some(index) => {

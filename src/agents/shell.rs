@@ -24,6 +24,30 @@ case ";${PROMPT_COMMAND:-};" in
   *";_tinydiff_signal;"*) ;;
   *) PROMPT_COMMAND="_tinydiff_signal${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;;
 esac
+
+_tinydiff_launch() {
+  command -v tinydiff >/dev/null 2>&1 || return 0
+  local agent="$1"
+  shift
+  local cwd="$PWD"
+  for arg in "$@"; do
+    if [ -d "$arg" ]; then
+      cwd="$(cd "$arg" && pwd)"
+      break
+    fi
+  done
+  ( cd "$cwd" && tinydiff signal --agent "$agent" --event launch </dev/null >/dev/null 2>&1 & )
+}
+
+opencode() { _tinydiff_launch opencode "$@"; command opencode "$@"; }
+claude() { _tinydiff_launch claude "$@"; command claude "$@"; }
+codex() { _tinydiff_launch codex "$@"; command codex "$@"; }
+gemini() { _tinydiff_launch gemini "$@"; command gemini "$@"; }
+copilot() { _tinydiff_launch copilot "$@"; command copilot "$@"; }
+cursor-agent() { _tinydiff_launch cursor "$@"; command cursor-agent "$@"; }
+droid() { _tinydiff_launch droid "$@"; command droid "$@"; }
+cline() { _tinydiff_launch cline "$@"; command cline "$@"; }
+aider() { _tinydiff_launch aider "$@"; command aider "$@"; }
 # <<< tinydiff shell hook <<<
 "#;
 
@@ -33,6 +57,30 @@ _tinydiff_signal() {
   ( tinydiff signal --agent shell --event cwd </dev/null >/dev/null 2>&1 & )
 }
 autoload -Uz add-zsh-hook 2>/dev/null && add-zsh-hook precmd _tinydiff_signal 2>/dev/null
+
+_tinydiff_launch() {
+  command -v tinydiff >/dev/null 2>&1 || return 0
+  local agent="$1"
+  shift
+  local cwd="$PWD"
+  for arg in "$@"; do
+    if [ -d "$arg" ]; then
+      cwd="$(cd "$arg" && pwd)"
+      break
+    fi
+  done
+  ( cd "$cwd" && tinydiff signal --agent "$agent" --event launch </dev/null >/dev/null 2>&1 & )
+}
+
+opencode() { _tinydiff_launch opencode "$@"; command opencode "$@"; }
+claude() { _tinydiff_launch claude "$@"; command claude "$@"; }
+codex() { _tinydiff_launch codex "$@"; command codex "$@"; }
+gemini() { _tinydiff_launch gemini "$@"; command gemini "$@"; }
+copilot() { _tinydiff_launch copilot "$@"; command copilot "$@"; }
+cursor-agent() { _tinydiff_launch cursor "$@"; command cursor-agent "$@"; }
+droid() { _tinydiff_launch droid "$@"; command droid "$@"; }
+cline() { _tinydiff_launch cline "$@"; command cline "$@"; }
+aider() { _tinydiff_launch aider "$@"; command aider "$@"; }
 # <<< tinydiff shell hook <<<
 "#;
 
@@ -70,6 +118,27 @@ function global:Invoke-TinydiffSignal {
         $null = [System.Diagnostics.Process]::Start($start)
     } catch { }
 }
+function global:Invoke-TinydiffLaunch {
+    param([string]$Agent, [string[]]$Arguments)
+    $exe = Get-Command tinydiff -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $exe) { return }
+    $cwd = $PWD.ProviderPath
+    foreach ($arg in $Arguments) {
+        if (Test-Path -PathType Container $arg 2>$null) {
+            $cwd = (Resolve-Path $arg).ProviderPath
+            break
+        }
+    }
+    try {
+        $start = New-Object System.Diagnostics.ProcessStartInfo
+        $start.FileName = $exe.Source
+        $start.Arguments = "signal --agent $Agent --event launch"
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.WorkingDirectory = $cwd
+        $null = [System.Diagnostics.Process]::Start($start)
+    } catch { }
+}
 function global:prompt {
     try {
         $here = $PWD.ProviderPath
@@ -81,6 +150,16 @@ function global:prompt {
     if ($global:TinydiffOriginalPrompt) { & $global:TinydiffOriginalPrompt }
     else { "PS $($executionContext.SessionState.Path.CurrentLocation)$('>' * ($nestedPromptLevel + 1)) " }
 }
+
+function global:opencode { Invoke-TinydiffLaunch opencode $args; & (Get-Command opencode -CommandType Application | Select-Object -First 1) @args }
+function global:claude { Invoke-TinydiffLaunch claude $args; & (Get-Command claude -CommandType Application | Select-Object -First 1) @args }
+function global:codex { Invoke-TinydiffLaunch codex $args; & (Get-Command codex -CommandType Application | Select-Object -First 1) @args }
+function global:gemini { Invoke-TinydiffLaunch gemini $args; & (Get-Command gemini -CommandType Application | Select-Object -First 1) @args }
+function global:copilot { Invoke-TinydiffLaunch copilot $args; & (Get-Command copilot -CommandType Application | Select-Object -First 1) @args }
+function global:cursor-agent { Invoke-TinydiffLaunch cursor $args; & (Get-Command cursor-agent -CommandType Application | Select-Object -First 1) @args }
+function global:droid { Invoke-TinydiffLaunch droid $args; & (Get-Command droid -CommandType Application | Select-Object -First 1) @args }
+function global:cline { Invoke-TinydiffLaunch cline $args; & (Get-Command cline -CommandType Application | Select-Object -First 1) @args }
+function global:aider { Invoke-TinydiffLaunch aider $args; & (Get-Command aider -CommandType Application | Select-Object -First 1) @args }
 # <<< tinydiff shell hook <<<
 "#;
 
@@ -270,6 +349,59 @@ mod tests {
         assert!(ZSH.contains("add-zsh-hook"));
         assert!(FISH.contains("--on-event fish_prompt"));
         assert!(TMUX.contains("pane-focus-in"));
+    }
+
+    #[test]
+    fn agent_wrappers_pass_through_to_real_binary() {
+        // POSIX/Bash/Zsh use `command <agent>` to avoid recursion
+        assert!(POSIX.contains("opencode() { _tinydiff_launch opencode"));
+        assert!(POSIX.contains("command opencode \"$@\""));
+        assert!(POSIX.contains("claude() { _tinydiff_launch claude"));
+        assert!(POSIX.contains("command claude \"$@\""));
+        assert!(POSIX.contains("codex() { _tinydiff_launch codex"));
+        assert!(POSIX.contains("gemini() { _tinydiff_launch gemini"));
+        assert!(POSIX.contains("copilot() { _tinydiff_launch copilot"));
+        assert!(POSIX.contains("cursor-agent() { _tinydiff_launch cursor"));
+        assert!(POSIX.contains("command cursor-agent \"$@\""));
+        assert!(POSIX.contains("droid() { _tinydiff_launch droid"));
+        assert!(POSIX.contains("cline() { _tinydiff_launch cline"));
+        assert!(POSIX.contains("aider() { _tinydiff_launch aider"));
+
+        assert!(ZSH.contains("command opencode \"$@\""));
+        assert!(ZSH.contains("command claude \"$@\""));
+
+        // PowerShell uses Get-Command -CommandType Application to skip functions
+        assert!(POWERSHELL.contains("function global:opencode"));
+        assert!(POWERSHELL.contains("Get-Command opencode -CommandType Application"));
+        assert!(POWERSHELL.contains("function global:claude"));
+        assert!(POWERSHELL.contains("function global:codex"));
+        assert!(POWERSHELL.contains("function global:gemini"));
+        assert!(POWERSHELL.contains("function global:copilot"));
+        assert!(POWERSHELL.contains("function global:cursor-agent"));
+        assert!(POWERSHELL.contains("function global:droid"));
+        assert!(POWERSHELL.contains("function global:cline"));
+        assert!(POWERSHELL.contains("function global:aider"));
+    }
+
+    #[test]
+    fn launch_wrapper_fires_signal_before_invoking_agent() {
+        assert!(POSIX.contains("_tinydiff_launch() {"));
+        assert!(POSIX.contains("tinydiff signal --agent \"$agent\" --event launch"));
+        assert!(ZSH.contains("_tinydiff_launch() {"));
+        assert!(POWERSHELL.contains("function global:Invoke-TinydiffLaunch"));
+        assert!(POWERSHELL.contains("signal --agent $Agent --event launch"));
+    }
+
+    #[test]
+    fn launch_wrapper_resolves_directory_arguments() {
+        // POSIX shells check each arg with `[ -d "$arg" ]`
+        assert!(POSIX.contains("if [ -d \"$arg\" ]"));
+        assert!(POSIX.contains("cwd=\"$(cd \"$arg\" && pwd)\""));
+        assert!(ZSH.contains("if [ -d \"$arg\" ]"));
+
+        // PowerShell uses Test-Path -PathType Container
+        assert!(POWERSHELL.contains("Test-Path -PathType Container $arg"));
+        assert!(POWERSHELL.contains("(Resolve-Path $arg).ProviderPath"));
     }
 
     #[test]
