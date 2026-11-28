@@ -462,7 +462,7 @@ fn run_wrapped_agent(command: &[String], env: &EnvSnapshot) -> ExitCode {
         .map(|p| if p.is_absolute() { p } else { base_cwd.join(p) })
         .unwrap_or(base_cwd);
 
-    let _ = signal::execute(&SignalRequest {
+    let launch = signal::execute(&SignalRequest {
         agent: agent.clone(),
         event: SignalEvent::Launch,
         cwd: cwd.clone(),
@@ -471,6 +471,33 @@ fn run_wrapped_agent(command: &[String], env: &EnvSnapshot) -> ExitCode {
         auto: true,
         env: env.clone(),
     });
+    match launch.action {
+        signal::SignalAction::Launched | signal::SignalAction::RailAlive => {}
+        signal::SignalAction::NoTerminal => {
+            let terminal = tinydiff::launcher::detect(env);
+            eprintln!(
+                "tinydiff: no auto-split for {}. {}",
+                terminal.label(),
+                terminal.manual_hint()
+            );
+            #[cfg(windows)]
+            if !matches!(
+                terminal,
+                tinydiff::launcher::TerminalKind::WindowsTerminal { .. }
+            ) {
+                eprintln!(
+                    "tinydiff: in Windows Terminal, open a split and run `tinydiff run -- {}` again, or run `tinydiff --follow` in a second pane.",
+                    command.join(" ")
+                );
+            }
+        }
+        signal::SignalAction::Failed => {
+            if let Some(error) = &launch.error {
+                eprintln!("tinydiff: could not open rail: {error}");
+            }
+        }
+        _ => {}
+    }
 
     let status = std::process::Command::new(program)
         .args(&command[1..])

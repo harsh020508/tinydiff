@@ -20,6 +20,7 @@
     "@tinydiff/darwin-x64": "0.1.0",
     "@tinydiff/linux-x64": "0.1.0",
     "@tinydiff/linux-arm64": "0.1.0",
+    "@tinydiff/win32-arm64": "0.1.0",
     "@tinydiff/win32-x64": "0.1.0"
   },
   "keywords": [

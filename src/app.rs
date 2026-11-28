@@ -1545,7 +1545,7 @@ impl App {
                             input: String::new(),
                         });
                     }
-                    keep = commit_after;
+                    keep = false;
                 }
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
                 _ => {}
@@ -1563,7 +1563,7 @@ impl App {
                         },
                         input: String::new(),
                     });
-                    keep = true;
+                    keep = false;
                 }
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
                 _ => {}

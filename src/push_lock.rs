@@ -173,8 +173,10 @@ fn with_block(text: &str) -> String {
         };
         let rest = &text[rest_start..];
         format!("{shebang}\n{HOOK_BLOCK}{rest}")
+    } else if text.is_empty() {
+        format!("#!/bin/sh\n{HOOK_BLOCK}")
     } else {
-        format!("{HOOK_BLOCK}{text}")
+        format!("#!/bin/sh\n{HOOK_BLOCK}{text}")
     }
 }
 
@@ -299,7 +301,10 @@ pub fn contains_push_command(command: &str) -> bool {
     for (index, token) in tokens.iter().enumerate() {
         match token {
             CommandToken::Separator => boundary = true,
-            CommandToken::Word(word) if boundary && word == "git" => {
+            CommandToken::Word(word)
+                if boundary
+                    && matches!(word.as_str(), "git" | "git.exe" | "git.cmd" | "Git" | "GIT") =>
+            {
                 let mut cursor = index + 1;
                 while cursor < tokens.len() {
                     match &tokens[cursor] {
