@@ -637,12 +637,15 @@ fn help_overlay_opens_closes_and_fits_from_26_to_120_columns() {
         // Keybindings and bottom workflow guide + CLI commands stay visible at every width.
         for token in [
             "a/A",
+            "s",
             "R",
             "S",
             "g",
             "P",
             "b",
             "L",
+            "roll back",
+            "snapshot",
             "Push flow:",
             "tinydiff open",
             "tinydiff doctor",
