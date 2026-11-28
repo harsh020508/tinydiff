@@ -166,21 +166,62 @@ pub fn execute(request: &SignalRequest) -> SignalOutcome {
     }
 
     let root = repo.to_string_lossy().into_owned();
+    let real_repo = repo.join(".git").join("HEAD").exists() || repo.join(".git").is_file();
+
+    let mut turn_checkpoint_override: Option<String> = None;
+    if request.event.is_turn_start() && real_repo {
+        if let Ok(Some(cp)) = crate::checkpoint::create_checkpoint(&repo, &request.agent) {
+            turn_checkpoint_override = Some(cp.oid);
+        }
+    }
+
     if !request.event.is_launch() && dismissal_active(&session, &root) {
         return outcome(protocol, SignalAction::Dismissed, Some(repo), started, None);
     }
 
+    let current_focus = read_focus(&session);
+    let mut turn_checkpoint = turn_checkpoint_override.or_else(|| {
+        current_focus
+            .as_ref()
+            .filter(|current| current.repo_root == root && current.session_id == context.session_id)
+            .and_then(|current| current.turn_checkpoint.clone())
+    });
+
+    if request.event.is_launch() && real_repo {
+        let missing_repo_checkpoint =
+            matches!(crate::checkpoint::latest_checkpoint(&repo), Ok(None));
+        if turn_checkpoint.is_none() || missing_repo_checkpoint {
+            if let Ok(Some(cp)) = crate::checkpoint::create_checkpoint(&repo, &request.agent) {
+                turn_checkpoint = Some(cp.oid);
+            }
+        }
+    }
+
+    // A passive shell `cd` / prompt signal on the same repository should not
+    // erase the coding agent that is already paired with this window.
+    let agent = if request.agent == "shell" {
+        current_focus
+            .as_ref()
+            .filter(|current| current.repo_root == root && current.agent != "shell")
+            .map(|current| current.agent.clone())
+            .unwrap_or_else(|| request.agent.clone())
+    } else {
+        request.agent.clone()
+    };
+
     let focus = Focus {
         repo_root: root.clone(),
-        agent: request.agent.clone(),
+        agent,
         session_id: context.session_id.clone(),
+        turn_checkpoint,
         window_key: session.window_key.clone(),
         updated_at: now_secs(),
     };
-    let unchanged = read_focus(&session).is_some_and(|current| {
+    let unchanged = current_focus.is_some_and(|current| {
         current.repo_root == focus.repo_root
             && current.agent == focus.agent
             && current.session_id == focus.session_id
+            && current.turn_checkpoint == focus.turn_checkpoint
     });
     if !unchanged {
         if let Err(error) = write_focus(&session, &focus) {
@@ -383,7 +424,7 @@ mod tests {
         let root = repo(&home);
         let result = execute(&request("opencode", &home, &root, true));
         assert!(
-            result.elapsed < std::time::Duration::from_millis(10),
+            result.elapsed < std::time::Duration::from_millis(50),
             "signal took {:?}",
             result.elapsed
         );

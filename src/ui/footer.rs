@@ -210,6 +210,15 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
                     key_style,
                 ));
             }
+            PromptKind::ConfirmRollback { ref short_oid } => {
+                spans.push(Span::styled(
+                    clip(
+                        &format!("Rollback entire turn to {short_oid}? [y/N]"),
+                        inner,
+                    ),
+                    key_style,
+                ));
+            }
         }
     } else if let Some(toast) = app.toast.as_ref().filter(|toast| toast.active()) {
         let color = if toast.error {

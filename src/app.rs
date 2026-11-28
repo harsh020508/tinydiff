@@ -8,6 +8,7 @@ use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
+use crate::checkpoint;
 use crate::clipboard;
 use crate::event::{Event, Job, JobAction, JobOutput};
 use crate::git::{DiffLine, FileChange, Hunk, Scope};
@@ -81,10 +82,11 @@ impl Toast {
 }
 
 /// What the one-line bottom prompt is collecting.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PromptKind {
     Note,
     ConfirmRevert { file: usize, hunk: usize },
+    ConfirmRollback { short_oid: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,6 +102,7 @@ pub struct Options {
     pub width: Option<u16>,
     pub session: Option<Session>,
     pub follow: bool,
+    pub theme: Option<String>,
 }
 
 impl Default for Options {
@@ -109,6 +112,7 @@ impl Default for Options {
             width: None,
             session: None,
             follow: false,
+            theme: None,
         }
     }
 }
@@ -167,6 +171,7 @@ pub struct App {
     pub committed: Option<String>,
     pub prompt: Option<Prompt>,
     pub undo_len: usize,
+    pub turn_rollback_stack: Vec<crate::checkpoint::Checkpoint>,
     pub quit: bool,
     pub dirty: bool,
     pub pulse: bool,
@@ -178,6 +183,14 @@ pub struct App {
     pub theme_source: String,
     /// Parent directories watched for live theme hot-reload.
     theme_watch: Vec<PathBuf>,
+    /// Exact config/state files watched for live theme hot-reload.
+    theme_watch_files: Vec<PathBuf>,
+    /// Optional `--theme` CLI override.
+    pub theme_override: Option<String>,
+    /// Last unmapped theme toast shown (`(agent, theme_name)`), so it only shows once.
+    warned_unmapped_theme: Option<(Option<String>, String)>,
+    /// Last slow poll timestamp for terminal dark/light auto-detection.
+    last_theme_poll: Instant,
     /// Terminal kind for native pane-resize (`[`/`]`).
     pub terminal: crate::launcher::TerminalKind,
     /// Current agent session ID for multi-session switching.
@@ -233,6 +246,7 @@ impl App {
             committed: None,
             prompt: None,
             undo_len: 0,
+            turn_rollback_stack: Vec::new(),
             quit: false,
             dirty: true,
             pulse: false,
@@ -244,6 +258,10 @@ impl App {
             ),
             theme_source: "builtin".to_string(),
             theme_watch: Vec::new(),
+            theme_watch_files: Vec::new(),
+            theme_override: options.theme,
+            warned_unmapped_theme: None,
+            last_theme_poll: Instant::now(),
             terminal: crate::launcher::detect(&crate::session::EnvSnapshot::from_process()),
             current_session_id: None,
             head: None,
@@ -264,26 +282,58 @@ impl App {
 
     /// Re-resolve against an injected environment (tests + paired re-resolve).
     pub fn refresh_theme_with(&mut self, env: &crate::session::EnvSnapshot) {
-        self.apply_theme(crate::theme::resolve(
+        let terminal = crate::terminal_colors::detect(env);
+        self.apply_theme(crate::theme::resolve_with_terminal(
             self.agent.as_deref(),
             &self.root,
             env,
+            &terminal,
+            self.theme_override.as_deref(),
         ));
     }
 
-    /// Install a resolved theme (used by [`refresh_theme`] and tests).
+    /// Install a resolved theme (used by [`Self::refresh_theme`] and tests).
     pub fn apply_theme(&mut self, resolved: crate::theme::Resolved) {
-        if self.theme != resolved.theme || self.theme_watch != resolved.watch {
+        if self.theme != resolved.theme
+            || self.theme_source != resolved.source
+            || self.theme_watch != resolved.watch
+            || self.theme_watch_files != resolved.watch_files
+        {
             self.dirty = true;
         }
         self.theme = resolved.theme;
         self.theme_source = resolved.source;
         self.theme_watch = resolved.watch;
+        self.theme_watch_files = resolved.watch_files;
+        if let Some(name) = resolved.unmapped {
+            let key = (self.agent.clone(), name.clone());
+            if self.warned_unmapped_theme.as_ref() != Some(&key) {
+                self.warned_unmapped_theme = Some(key);
+                self.toast(
+                    format!("theme `{name}` is not mapped; using default"),
+                    false,
+                );
+            }
+        }
     }
 
     /// Parent directories watched for live theme hot-reload.
     pub fn theme_watch_dirs(&self) -> Vec<PathBuf> {
         self.theme_watch.clone()
+    }
+
+    /// Exact config/state files watched for live theme hot-reload.
+    pub fn theme_watch_files(&self) -> Vec<PathBuf> {
+        self.theme_watch_files.clone()
+    }
+
+    fn uses_terminal_colors(&self) -> bool {
+        let lower = self.theme_source.to_ascii_lowercase();
+        lower.contains("terminal")
+            || lower.contains("ansi")
+            || lower.contains("system")
+            || lower.contains("auto")
+            || lower.contains("builtin")
     }
 
     pub fn repo_label(&self) -> String {
@@ -674,7 +724,9 @@ impl App {
     }
 
     pub fn handle(&mut self, event: Event) -> Vec<Job> {
-        self.dirty = true;
+        if !matches!(event, Event::ThemeChanged) {
+            self.dirty = true;
+        }
         let mut jobs = Vec::new();
         match event {
             Event::Key(key) => self.on_key(key, &mut jobs),
@@ -732,8 +784,10 @@ impl App {
             KeyCode::Tab => self.cycle_scope(jobs),
             KeyCode::Char('a') => self.start_stage(jobs),
             KeyCode::Char('x') => self.start_revert(),
-            KeyCode::Char('u') => self.start_undo(jobs),
+            KeyCode::Char('s') => self.save_turn_checkpoint(jobs),
+            KeyCode::Char('u') => self.on_undo_key(jobs),
             KeyCode::Char('c') => self.copy_selection(None),
+            KeyCode::Char('R') => self.start_roll_back(),
             KeyCode::Char('C') => {
                 self.prompt = Some(Prompt {
                     kind: PromptKind::Note,
@@ -830,7 +884,7 @@ impl App {
     }
 
     fn start_undo(&mut self, jobs: &mut Vec<Job>) {
-        if self.undo_len == 0 {
+        if self.undo_len == 0 && self.turn_rollback_stack.is_empty() {
             self.toast("nothing to undo", true);
             return;
         }
@@ -839,6 +893,81 @@ impl App {
             scope: self.scope,
             action: JobAction::Undo,
         });
+    }
+
+    fn on_undo_key(&mut self, jobs: &mut Vec<Job>) {
+        // Turn rollback undo has priority: if the top of the turn rollback
+        // stack holds a safety checkpoint, pressing `u` restores the
+        // pre-rollback working tree directly (no job needed — the worker
+        // thread does not own checkpoint plumbing).
+        if let Some(safety) = self.turn_rollback_stack.last().cloned() {
+            if self.undo_turn_roll_back(&safety).is_ok() {
+                jobs.push(Job {
+                    root: self.root.clone(),
+                    scope: self.scope,
+                    action: JobAction::Refresh,
+                });
+            }
+            return;
+        }
+        self.start_undo(jobs);
+    }
+
+    fn undo_turn_roll_back(&mut self, safety: &checkpoint::Checkpoint) -> Result<(), String> {
+        match crate::checkpoint::restore_tree_from_oid(&self.root, &safety.oid) {
+            Ok(()) => {
+                self.turn_rollback_stack.pop();
+                self.toast(
+                    format!(
+                        "Undone rollback — restored {}\n",
+                        safety.oid.chars().take(7).collect::<String>()
+                    ),
+                    false,
+                );
+                Ok(())
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn save_turn_checkpoint(&mut self, jobs: &mut Vec<Job>) {
+        match crate::checkpoint::create_checkpoint(&self.root, "manual") {
+            Ok(Some(_checkpoint)) => {
+                self.toast("Checkpoint saved".to_string(), false);
+                // Refresh the diff so the Turn scope shows the new baseline.
+                jobs.push(Job {
+                    root: self.root.clone(),
+                    scope: Scope::Turn,
+                    action: JobAction::Refresh,
+                });
+            }
+            Ok(None) => {
+                self.toast("No checkpoint — repo busy".to_string(), true);
+            }
+            Err(e) => {
+                self.toast(format!("Checkpoint failed: {e}"), true);
+            }
+        }
+    }
+
+    fn start_roll_back(&mut self) {
+        let checkpoint = match crate::checkpoint::latest_checkpoint(&self.root) {
+            Ok(Some(cp)) => cp,
+            Ok(None) => {
+                self.toast("No turn checkpoint to roll back to".to_string(), true);
+                return;
+            }
+            Err(e) => {
+                self.toast(format!("Checkpoint error: {e}"), true);
+                return;
+            }
+        };
+        let short = checkpoint.oid.chars().take(7).collect::<String>();
+        self.prompt = Some(Prompt {
+            kind: PromptKind::ConfirmRollback { short_oid: short },
+            input: String::new(),
+        });
+        self.dirty = true;
     }
 
     fn perform_revert(&mut self, file: usize, hunk: usize, jobs: &mut Vec<Job>) {
@@ -853,6 +982,44 @@ impl App {
                 hunk,
             },
         });
+    }
+
+    fn perform_roll_back(&mut self, _short_oid: String, jobs: &mut Vec<Job>) {
+        let checkpoint = match crate::checkpoint::latest_checkpoint(&self.root) {
+            Ok(Some(cp)) => cp,
+            Ok(None) => {
+                self.toast("No turn checkpoint to roll back to".to_string(), true);
+                return;
+            }
+            Err(e) => {
+                self.toast(format!("Checkpoint error: {e}"), true);
+                return;
+            }
+        };
+        match crate::checkpoint::rollback_to_checkpoint(&self.root, &checkpoint.oid) {
+            Ok(safety_oid) => {
+                // Re-read the checkpoint to get the full Checkpoint struct with
+                // the safety oid. We store the safety checkpoint on the undo stack.
+                let safety_cp = checkpoint::Checkpoint {
+                    oid: safety_oid,
+                    tree_oid: String::new(),
+                    ref_name: String::new(),
+                    timestamp_ms: 0,
+                    label: "undo".to_string(),
+                };
+                self.turn_rollback_stack.push(safety_cp);
+                self.toast("Rolled back turn — press u to undo".to_string(), false);
+                // Refresh diff to show the rolled-back state.
+                jobs.push(Job {
+                    root: self.root.clone(),
+                    scope: self.scope,
+                    action: JobAction::Refresh,
+                });
+            }
+            Err(e) => {
+                self.toast(format!("Rollback failed: {e}"), true);
+            }
+        }
     }
 
     fn on_prompt_key(&mut self, key: KeyEvent, jobs: &mut Vec<Job>) {
@@ -881,6 +1048,14 @@ impl App {
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
                     keep = false;
                     self.perform_revert(file, hunk, jobs);
+                }
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
+                _ => {}
+            },
+            PromptKind::ConfirmRollback { ref short_oid } => match key.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    keep = false;
+                    self.perform_roll_back(short_oid.clone(), jobs);
                 }
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
                 _ => {}
@@ -1024,6 +1199,12 @@ impl App {
             self.dirty = true;
         }
 
+        if self.last_theme_poll.elapsed() >= Duration::from_secs(5) {
+            self.last_theme_poll = Instant::now();
+            if self.uses_terminal_colors() {
+                self.refresh_theme();
+            }
+        }
         let mut jobs = Vec::new();
         if self.last_refresh.elapsed() >= IDLE_REFRESH && !self.pending {
             self.schedule_refresh(&mut jobs);
@@ -1044,7 +1225,15 @@ impl App {
         let primary = session::read_focus(&session);
         let shared = session::read_default_focus(&session);
         let focus = match (primary, shared) {
-            (Some(a), Some(b)) => Some(if b.updated_at > a.updated_at { b } else { a }),
+            (Some(a), Some(b)) => {
+                let shell_clobber =
+                    b.agent == "shell" && a.agent != "shell" && b.repo_root == a.repo_root;
+                if !shell_clobber && b.updated_at > a.updated_at {
+                    Some(b)
+                } else {
+                    Some(a)
+                }
+            }
             (Some(a), None) => Some(a),
             (None, Some(b)) => Some(b),
             (None, None) => None,
@@ -1076,7 +1265,16 @@ impl App {
 
         // Check if we're on the same repo AND session
         let same_repo = root == self.root;
-        let same_agent = self.agent.as_deref() == Some(focus.agent.as_str());
+        // Passive `shell` signals on the active repo must not downgrade a paired coding agent.
+        let next_agent = if focus.agent == "shell"
+            && same_repo
+            && self.agent.as_deref().is_some_and(|a| a != "shell")
+        {
+            self.agent.clone().unwrap_or(focus.agent)
+        } else {
+            focus.agent
+        };
+        let same_agent = self.agent.as_deref() == Some(next_agent.as_str());
         let same_session = self.current_session_id.as_ref() == focus.session_id.as_ref();
 
         if same_repo && same_agent && same_session {
@@ -1088,13 +1286,13 @@ impl App {
             // Same repo but different session: update session_id and agent, reset state
             self.current_session_id = focus.session_id.clone();
             if !same_agent {
-                self.agent = Some(focus.agent.clone());
+                self.agent = Some(next_agent.clone());
                 self.dirty = true;
             }
             // Keep the visible tab in sync
             if let Some(tab) = self.tabs.first_mut() {
-                if tab.agent.as_deref() != Some(focus.agent.as_str()) {
-                    tab.agent = Some(focus.agent);
+                if tab.agent.as_deref() != Some(next_agent.as_str()) {
+                    tab.agent = Some(next_agent);
                     self.dirty = true;
                 }
             }
@@ -1107,11 +1305,11 @@ impl App {
 
         if same_repo {
             // Same repo, same session, different agent
-            self.agent = Some(focus.agent.clone());
+            self.agent = Some(next_agent.clone());
             self.dirty = true;
             if let Some(tab) = self.tabs.first_mut() {
-                if tab.agent.as_deref() != Some(focus.agent.as_str()) {
-                    tab.agent = Some(focus.agent);
+                if tab.agent.as_deref() != Some(next_agent.as_str()) {
+                    tab.agent = Some(next_agent);
                     self.dirty = true;
                 }
             }
@@ -1126,12 +1324,12 @@ impl App {
         match self.tabs.iter().position(|tab| tab.root == root) {
             Some(index) => {
                 let mut tab = self.tabs.remove(index);
-                tab.agent = Some(focus.agent);
+                tab.agent = Some(next_agent);
                 self.tabs.insert(0, tab);
             }
             None => {
                 let mut tab = Tab::new(root, Scope::Unreviewed);
-                tab.agent = Some(focus.agent);
+                tab.agent = Some(next_agent);
                 self.tabs.insert(0, tab);
             }
         }
@@ -1155,6 +1353,7 @@ impl App {
         self.tabs.insert(0, tab);
         let tab = self.tabs[0].clone();
         self.restore_tab(tab);
+        self.refresh_theme();
         let mut jobs = Vec::new();
         self.schedule_refresh(&mut jobs);
         jobs

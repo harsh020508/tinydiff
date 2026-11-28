@@ -5,6 +5,7 @@
 //! files, binary blobs, renames and `> MAX_FILE_BYTES` lockfiles. The
 //! single-hunk patch layer ([`crate::patch`]) reuses the captured headers.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -22,20 +23,27 @@ const CONTEXT_LINES: &str = "2";
 /// Untracked files are capped at this many lines (`note: truncated`).
 pub const UNTRACKED_LINE_CAP: usize = 2000;
 
-/// The three review scopes cycled with `Tab`.
+/// The four review scopes cycled with `Tab`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Scope {
     /// Unstaged worktree changes plus untracked files.
     Unreviewed,
-    /// Staged and unstaged changes relative to `HEAD`.
+    /// All changes relative to `HEAD` (staged + unstaged).
     All,
     /// The last commit (`HEAD~1..HEAD`, or the root commit itself).
     LastCommit,
+    /// Changes since the latest turn checkpoint (`tinydiff/turns/<oid>`).
+    Turn,
 }
 
 impl Scope {
     /// Scopes in the order `Tab` cycles them.
-    pub const CYCLE: [Scope; 3] = [Scope::Unreviewed, Scope::All, Scope::LastCommit];
+    pub const CYCLE: [Scope; 4] = [
+        Scope::Turn,
+        Scope::Unreviewed,
+        Scope::All,
+        Scope::LastCommit,
+    ];
 
     /// Human label rendered in the header pill.
     pub const fn label(self) -> &'static str {
@@ -43,15 +51,17 @@ impl Scope {
             Scope::Unreviewed => "Unreviewed",
             Scope::All => "All (HEAD)",
             Scope::LastCommit => "Last Commit",
+            Scope::Turn => "Turn",
         }
     }
 
     /// The scope `Tab` advances to.
     pub const fn next_scope(self) -> Scope {
         match self {
+            Scope::Turn => Scope::Unreviewed,
             Scope::Unreviewed => Scope::All,
             Scope::All => Scope::LastCommit,
-            Scope::LastCommit => Scope::Unreviewed,
+            Scope::LastCommit => Scope::Turn,
         }
     }
 }
@@ -335,9 +345,13 @@ impl Repo {
                 self.diff(Some(base), None, true)?
             }
             Scope::LastCommit => self.last_commit()?,
+            Scope::Turn => self.turn_changes()?,
         };
         if scope == Scope::Unreviewed {
             changes.extend(self.untracked()?);
+        }
+        if scope == Scope::Turn {
+            changes.extend(self.turn_untracked()?);
         }
         Ok(changes)
     }
@@ -354,6 +368,60 @@ impl Repo {
             }
             None => Ok(Vec::new()),
         }
+    }
+
+    /// Changes since the latest turn checkpoint: only modifications and
+    /// deletions (`git diff <checkpoint>`), plus new non-ignored untracked
+    /// files that were not in the checkpoint tree.
+    fn turn_changes(&self) -> Result<Vec<FileChange>, GitError> {
+        match crate::checkpoint::latest_checkpoint(self.root())? {
+            None => {
+                // Return a single placeholder file so the rail shows the
+                // empty-state message instead of an empty list.
+                let header = vec![
+                    "diff --git a/.tinydiff-turn b/.tinydiff-turn".to_string(),
+                    "index 0000000..0000000 100644".to_string(),
+                    "--- /dev/null".to_string(),
+                    "+++ b/.tinydiff-turn".to_string(),
+                ];
+                Ok(vec![FileChange {
+                    path: ".tinydiff-turn".to_string(),
+                    old_path: None,
+                    status: FileStatus::Untracked,
+                    header,
+                    hunks: Vec::new(),
+                    note: Some(
+                        "No turn checkpoint yet — start a prompt or press s to snapshot"
+                            .to_string(),
+                    ),
+                }])
+            }
+            Some(checkpoint) => self.diff(Some(checkpoint.oid.as_str()), None, false),
+        }
+    }
+
+    /// New non-ignored untracked files that are absent from the checkpoint tree.
+    fn turn_untracked(&self) -> Result<Vec<FileChange>, GitError> {
+        let checkpoint = match crate::checkpoint::latest_checkpoint(self.root())? {
+            Some(cp) => cp,
+            None => return Ok(Vec::new()),
+        };
+        let target_files = self.git(&["ls-tree", "-r", "--name-only", &checkpoint.oid])?;
+        let target_set: HashSet<&str> = target_files
+            .lines()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect();
+
+        let out = self.git(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+        let mut changes = Vec::new();
+        for path in out.split('\0').filter(|p| !p.is_empty()) {
+            if target_set.contains(path) {
+                continue;
+            }
+            changes.push(self.untracked_change(path));
+        }
+        Ok(changes)
     }
 
     fn diff(

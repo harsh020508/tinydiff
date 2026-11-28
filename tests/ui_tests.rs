@@ -316,6 +316,8 @@ fn keyboard_navigation_folds_reverts_and_cycles_scopes() {
     let _ = press(&mut app, KeyCode::Tab);
     assert_eq!(app.scope, Scope::LastCommit);
     let _ = press(&mut app, KeyCode::Tab);
+    assert_eq!(app.scope, Scope::Turn);
+    let _ = press(&mut app, KeyCode::Tab);
     assert_eq!(app.scope, Scope::Unreviewed);
 }
 
@@ -365,6 +367,7 @@ fn follow_mode_renders_mru_tabs_and_click_switches_repos() {
         repo_root: "/tmp/beta".to_string(),
         agent: "opencode".to_string(),
         session_id: None,
+        turn_checkpoint: None,
         window_key: "default".to_string(),
         updated_at: 0,
     });
@@ -401,6 +404,7 @@ fn single_repo_follow_mode_shows_the_agent_badge() {
         repo_root: "/tmp/alpha".to_string(),
         agent: "opencode".to_string(),
         session_id: None,
+        turn_checkpoint: None,
         window_key: "default".to_string(),
         updated_at: 0,
     });
@@ -415,6 +419,7 @@ fn single_repo_follow_mode_shows_the_agent_badge() {
         repo_root: "/tmp/alpha".to_string(),
         agent: "shell".to_string(),
         session_id: None,
+        turn_checkpoint: None,
         window_key: "default".to_string(),
         updated_at: 1,
     });
