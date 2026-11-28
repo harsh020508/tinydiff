@@ -7,11 +7,11 @@
 [![CI](https://github.com/harsh020508/tinydiff/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/harsh020508/tinydiff/actions/workflows/ci.yml)
 ![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-dea584?logo=rust&style=flat-square)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-4b5563?style=flat-square)
-![Binary size](https://img.shields.io/badge/binary-~2.2_MB-3b7a57?style=flat-square)
+![Binary size](https://img.shields.io/badge/binary-~1.7_MB-3b7a57?style=flat-square)
 [![License](https://img.shields.io/badge/license-MIT-3b7a57?style=flat-square)](LICENSE)
 
 <!-- Record the demo with `vhs assets/demo.tape`, save it as assets/demo.gif, then swap the hero <img> below for the GIF. -->
-<img src="assets/hero-preview.svg" alt="opencode editing src/auth.ts on the left, with the tinydiff live diff rail on the right showing word-level changes and accept/revert hints" width="100%">
+<img src="assets/hero-preview.svg" alt="Claude Code editing src/auth.ts on the left, with the tinydiff live diff rail on the right showing word-level changes and accept/revert hints" width="100%">
 
 </div>
 
@@ -23,30 +23,41 @@ CLI agents edit faster than you can track, and running `git diff` after every to
 
 ## Quickstart
 
-Requires [Rust 1.85+](https://rustup.rs). Install the binary, then run `setup` to wire it into the agents it detects:
+No Rust required. Pick one:
 
-```sh
-cargo install --git https://github.com/harsh020508/tinydiff --locked
-tinydiff setup
-```
+1. **macOS / Linux — one command (installs + sets up hooks):**
 
-`cd` into any repository and launch `claude`, `opencode`, `codex`, `gemini`, `qwen`, `cursor-agent`, `droid`, or `cline`—or wrap **any** CLI agent with zero hook setup via `tinydiff run -- <agent>`:
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/harsh020508/tinydiff/main/scripts/install.sh | sh
+   ```
 
-```sh
-tinydiff run -- aider
-```
+2. **Windows PowerShell — one command (installs + sets up hooks):**
 
-In Windows Terminal, tmux, WezTerm, Zellij, Kitty, or iTerm2, the rail opens in a right-hand split and stays live.
+   ```powershell
+   irm https://raw.githubusercontent.com/harsh020508/tinydiff/main/scripts/install.ps1 | iex
+   ```
 
-Run `tinydiff` (or `tinydiff --follow` to track the repository your agent is editing) whenever you want to open it manually, `tinydiff --theme terminal` to inherit your terminal's real background via OSC 11, or `tinydiff theme --explain` to inspect the active palette and watched files.
+3. **npm / Cargo alternatives:**
 
-Prebuilt binaries for macOS, Linux, and Windows ship with the first tagged release; until then, building from source is the supported path.
+   ```sh
+   npm i -g @tinydiff/cli && tinydiff setup
+   cargo install tinydiff && tinydiff setup
+   ```
+
+> **Zero-hook trial:** `tinydiff run -- claude` / `tinydiff run -- opencode`.
+> No config files are touched; the rail opens beside any CLI agent.
+
+`cd` into any repository and launch `claude`, `opencode`, `codex`, `gemini`, `qwen`, `cursor-agent`, `droid`, or `cline`—or wrap any other CLI agent with `tinydiff run -- <agent>`. In Windows Terminal, tmux, WezTerm, Zellij, Kitty, or iTerm2, the rail opens in a right-hand split and stays live.
+
+Run `tinydiff` (or `tinydiff --follow` to track the repository your agent is editing) whenever you want to open it manually.
 
 ## Automatic live theme sync
 
 <img src="assets/themes-showcase.svg" alt="Claude Code with tinydiff alongside in twelve themes, including GitHub Dark, a white GitHub Light theme, Catppuccin Mocha and Latte, Nord, Dracula, Tokyo Night, Gruvbox, Solarized and Everforest" width="100%">
 
 No theme key, no setup. `tinydiff` reads the paired agent's live config and hot-reloads the rail when you switch `/theme` inside OpenCode, Claude Code, Codex, Gemini CLI, Qwen Code, Copilot, Cursor, Droid, Cline, or Aider. Shared presets resolve too—Everforest, Nord, Catppuccin, Gruvbox, Tokyo Night, Dracula, Rosé Pine, Solarized, Monokai, GitHub Dark—and `NO_COLOR` or explicit `system`/`ansi` is honored. Custom agents can also be registered in `~/.config/tinydiff/agents.toml`. (Note: if `~/.claude/themes/` did not exist when Claude Code started, Claude itself requires a restart to discover new theme files.)
+
+Use `tinydiff --theme terminal` to inherit your terminal's real background via OSC 11, or `tinydiff theme --explain` to inspect the active palette and watched files.
 
 ## Why `tinydiff`?
 
@@ -57,7 +68,7 @@ No theme key, no setup. `tinydiff` reads the paired agent's live config and hot-
 | Follows sessions & projects | `--follow`, MRU repo tabs | No | No | Per IDE window |
 | Mouse + single-hunk accept/revert/undo | Click/scroll + `a` / `x` / `u` | No | Hunk staging, keyboard-first | Mostly whole-file |
 | Auto-matches agent theme | Live reload from agent config | No | Configurable | IDE theme only |
-| Footprint | ~2.2 MB, no `libgit2` / `syntect` | Git itself | Separate Go binary | Full IDE install |
+| Footprint | ~1.7 MB, no `libgit2` / `syntect` | Git itself | Separate Go binary | Full IDE install |
 
 ## Works out of the box with
 

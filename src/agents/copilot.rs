@@ -13,7 +13,7 @@ use super::{
     AgentAdapter, AgentError, FlatSpec, InstallReport, StdoutProtocol, VerifyStatus,
 };
 
-const EVENTS: [&str; 2] = ["sessionStart", "sessionEnd"];
+const EVENTS: [&str; 3] = ["sessionStart", "userPromptSubmitted", "sessionEnd"];
 
 pub struct Copilot;
 
@@ -24,6 +24,7 @@ fn config(ctx: &AdapterContext) -> PathBuf {
 fn specs() -> Vec<FlatSpec> {
     vec![
         FlatSpec::new("sessionStart", "start", true),
+        FlatSpec::new("userPromptSubmitted", "turn-start", true),
         FlatSpec::new("sessionEnd", "end", true),
     ]
 }

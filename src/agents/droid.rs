@@ -9,7 +9,7 @@ use super::{
     AgentError, HookSpec, InstallReport, StdoutProtocol, VerifyStatus,
 };
 
-const EVENTS: [&str; 2] = ["SessionStart", "SessionEnd"];
+const EVENTS: [&str; 3] = ["SessionStart", "UserPromptSubmit", "SessionEnd"];
 
 pub struct Droid;
 
@@ -20,6 +20,9 @@ fn config(ctx: &AdapterContext) -> PathBuf {
 fn specs() -> Vec<HookSpec> {
     vec![
         HookSpec::new("SessionStart", "start")
+            .name("tinydiff")
+            .timeout(5),
+        HookSpec::new("UserPromptSubmit", "turn-start")
             .name("tinydiff")
             .timeout(5),
         HookSpec::new("SessionEnd", "end")

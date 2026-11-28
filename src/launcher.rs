@@ -24,7 +24,12 @@ pub enum TerminalKind {
     WezTerm,
     Zellij,
     Kitty,
-    /// Ghostty and plain TTYs: focus IPC still works for a manual split.
+    ITerm2,
+    VsCode,
+    Ghostty,
+    AppleTerminal,
+    Alacritty,
+    /// Plain TTYs: focus IPC still works for a manual split.
     Unsupported,
 }
 
@@ -37,12 +42,43 @@ impl TerminalKind {
             TerminalKind::WezTerm => "WezTerm",
             TerminalKind::Zellij => "Zellij",
             TerminalKind::Kitty => "Kitty",
+            TerminalKind::ITerm2 => "iTerm2",
+            TerminalKind::VsCode => "VS Code / Cursor",
+            TerminalKind::Ghostty => "Ghostty",
+            TerminalKind::AppleTerminal => "Apple Terminal",
+            TerminalKind::Alacritty => "Alacritty",
             TerminalKind::Unsupported => "plain TTY",
         }
     }
 
     pub fn supports_split(self) -> bool {
-        self != TerminalKind::Unsupported
+        matches!(
+            self,
+            TerminalKind::Tmux
+                | TerminalKind::WindowsTerminal { .. }
+                | TerminalKind::WezTerm
+                | TerminalKind::Zellij
+                | TerminalKind::Kitty
+                | TerminalKind::ITerm2
+        )
+    }
+
+    pub fn manual_hint(self) -> &'static str {
+        match self {
+            TerminalKind::VsCode => {
+                "split the integrated terminal (`Ctrl+Shift+5` / `Cmd+\\`) and run `tinydiff --follow`"
+            }
+            TerminalKind::Ghostty => {
+                "open a right split (`Cmd+D` / `Ctrl+Shift+O`) and run `tinydiff --follow`"
+            }
+            TerminalKind::AppleTerminal => {
+                "open a side window/tab and run `tinydiff --follow`"
+            }
+            TerminalKind::Alacritty => {
+                "open a second Alacritty window (or run inside tmux/zellij) with `tinydiff --follow`"
+            }
+            _ => "open a side pane and run `tinydiff --follow`",
+        }
     }
 }
 
@@ -80,6 +116,28 @@ pub fn detect(env: &EnvSnapshot) -> TerminalKind {
     }
     if env.get("KITTY_WINDOW_ID").is_some() {
         return TerminalKind::Kitty;
+    }
+    let term_program = env.get("TERM_PROGRAM").unwrap_or_default();
+    if term_program == "iTerm.app" || env.get("ITERM_SESSION_ID").is_some_and(|v| !v.is_empty()) {
+        return TerminalKind::ITerm2;
+    }
+    if term_program == "vscode" {
+        return TerminalKind::VsCode;
+    }
+    if term_program == "ghostty"
+        || env
+            .get("GHOSTTY_RESOURCES_DIR")
+            .is_some_and(|v| !v.is_empty())
+    {
+        return TerminalKind::Ghostty;
+    }
+    if term_program == "Apple_Terminal" {
+        return TerminalKind::AppleTerminal;
+    }
+    if env.get("ALACRITTY_SOCKET").is_some_and(|v| !v.is_empty())
+        || env.get("TERM").is_some_and(|v| v == "alacritty")
+    {
+        return TerminalKind::Alacritty;
     }
     TerminalKind::Unsupported
 }
@@ -207,7 +265,30 @@ pub fn split_plan(
             args.extend(window_args(window_key));
             ("kitten".to_string(), args)
         }
-        TerminalKind::Unsupported => return None,
+        TerminalKind::ITerm2 => {
+            let launch_cmd = format!(
+                "cd {} && {} --follow --window-key {}",
+                quote_for_shell(&cwd),
+                quote_for_shell(&bin),
+                key
+            );
+            let escaped = launch_cmd.replace('\\', "\\\\").replace('"', "\\\"");
+            let script = format!(
+                "tell application \"iTerm2\"\n\
+                   tell current session of current window\n\
+                     set orig to it\n\
+                     split vertically with default profile command \"{escaped}\"\n\
+                     select orig\n\
+                   end tell\n\
+                 end tell"
+            );
+            ("osascript".to_string(), vec!["-e".to_string(), script])
+        }
+        TerminalKind::VsCode
+        | TerminalKind::Ghostty
+        | TerminalKind::AppleTerminal
+        | TerminalKind::Alacritty
+        | TerminalKind::Unsupported => return None,
     };
 
     Some(SplitPlan {
@@ -239,6 +320,38 @@ pub fn spawn(plan: &SplitPlan) -> io::Result<()> {
     Ok(())
 }
 
+/// Check whether Kitty remote control (`kitten @ ls`) is reachable.
+pub fn check_kitty_remote() -> Result<(), String> {
+    let mut child = Command::new("kitten")
+        .args(["@", "ls"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot run `kitten`: {e}"))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err("kitty remote control is off (`allow_remote_control`)".to_string())
+                };
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("timed out querying kitty remote control".to_string());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return Err(format!("kitty remote control check failed: {e}")),
+        }
+    }
+}
+
 /// Detect the terminal and open a rail split for `repo`.
 pub fn launch(env: &EnvSnapshot, repo: &Path, window_key: &str) -> LaunchOutcome {
     let terminal = detect(env);
@@ -256,6 +369,15 @@ pub fn launch(env: &EnvSnapshot, repo: &Path, window_key: &str) -> LaunchOutcome
             error: None,
         };
     };
+    if terminal == TerminalKind::Kitty {
+        if let Err(reason) = check_kitty_remote() {
+            return LaunchOutcome {
+                terminal,
+                spawned: false,
+                error: Some(reason),
+            };
+        }
+    }
     match spawn(&plan) {
         Ok(()) => LaunchOutcome {
             terminal,
@@ -336,7 +458,18 @@ pub fn resize_pane(terminal: TerminalKind, wider: bool, step: u16) -> PaneResize
                 if wider { "wider" } else { "narrower" }.to_string(),
             ],
         ),
-        TerminalKind::WindowsTerminal { .. } => PaneResize::WindowsTerminal,
+        TerminalKind::WindowsTerminal { .. }
+        | TerminalKind::ITerm2
+        | TerminalKind::VsCode
+        | TerminalKind::Ghostty
+        | TerminalKind::AppleTerminal
+        | TerminalKind::Alacritty => {
+            if matches!(terminal, TerminalKind::WindowsTerminal { .. }) {
+                PaneResize::WindowsTerminal
+            } else {
+                PaneResize::Unsupported
+            }
+        }
         TerminalKind::Unsupported => PaneResize::Unsupported,
     }
 }

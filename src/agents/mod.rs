@@ -22,6 +22,7 @@ pub mod cursor;
 pub mod droid;
 pub mod gemini;
 pub mod opencode;
+pub mod qwen;
 pub mod shell;
 
 /// Lifecycle event delivered by an agent hook.
@@ -29,6 +30,7 @@ pub mod shell;
 pub enum SignalEvent {
     Start,
     Launch,
+    TurnStart,
     CwdChanged,
     FileEdited,
     End,
@@ -39,6 +41,7 @@ impl SignalEvent {
         match self {
             SignalEvent::Start => "start",
             SignalEvent::Launch => "launch",
+            SignalEvent::TurnStart => "turn-start",
             SignalEvent::CwdChanged => "cwd",
             SignalEvent::FileEdited => "file",
             SignalEvent::End => "end",
@@ -49,6 +52,7 @@ impl SignalEvent {
         match value {
             "start" => Some(SignalEvent::Start),
             "launch" => Some(SignalEvent::Launch),
+            "turn-start" => Some(SignalEvent::TurnStart),
             "cwd" => Some(SignalEvent::CwdChanged),
             "file" | "edit" => Some(SignalEvent::FileEdited),
             "end" => Some(SignalEvent::End),
@@ -62,6 +66,10 @@ impl SignalEvent {
 
     pub fn is_launch(self) -> bool {
         self == SignalEvent::Launch
+    }
+
+    pub fn is_turn_start(self) -> bool {
+        self == SignalEvent::TurnStart
     }
 }
 
@@ -103,18 +111,125 @@ pub struct SignalContext {
 pub struct AdapterContext {
     pub home: PathBuf,
     pub binary: PathBuf,
+    pub env: EnvSnapshot,
 }
 
 impl AdapterContext {
+    pub fn new(home: PathBuf, binary: PathBuf) -> Self {
+        AdapterContext {
+            home,
+            binary,
+            env: EnvSnapshot::default(),
+        }
+    }
+
     pub fn from_env(env: &EnvSnapshot) -> Self {
         let home = env.home().unwrap_or_else(std::env::temp_dir);
-        let binary = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("tinydiff"));
-        AdapterContext { home, binary }
+        let mut binary = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("tinydiff"));
+        if is_ephemeral_binary(&binary) && binary_on_path("tinydiff", env) {
+            binary = PathBuf::from("tinydiff");
+        }
+        AdapterContext {
+            home,
+            binary,
+            env: env.clone(),
+        }
     }
 
     pub fn path(&self, relative: &str) -> PathBuf {
         self.home.join(relative)
     }
+
+    pub fn claude_dir(&self) -> PathBuf {
+        self.env
+            .get("CLAUDE_CONFIG_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.path(".claude"))
+    }
+
+    pub fn codex_dir(&self) -> PathBuf {
+        self.env
+            .get("CODEX_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.path(".codex"))
+    }
+
+    pub fn gemini_dir(&self) -> PathBuf {
+        self.env
+            .get("GEMINI_CLI_HOME")
+            .filter(|v| !v.is_empty())
+            .map(|dir| PathBuf::from(dir).join(".gemini"))
+            .unwrap_or_else(|| self.path(".gemini"))
+    }
+
+    pub fn opencode_dir(&self) -> PathBuf {
+        self.env
+            .get("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(|dir| PathBuf::from(dir).join("opencode"))
+            .unwrap_or_else(|| self.path(".config/opencode"))
+    }
+
+    pub fn qwen_dir(&self) -> PathBuf {
+        self.env
+            .get("QWEN_CODE_HOME")
+            .filter(|v| !v.is_empty())
+            .map(|dir| PathBuf::from(dir).join(".qwen"))
+            .unwrap_or_else(|| self.path(".qwen"))
+    }
+}
+
+/// Whether the running binary's directory is on PATH, so hooks can call it by name.
+pub fn binary_is_on_path(ctx: &AdapterContext) -> bool {
+    if !ctx.binary.is_absolute() {
+        let name = ctx
+            .binary
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("tinydiff");
+        return binary_on_path(name, &ctx.env);
+    }
+    let Some(parent) = ctx.binary.parent() else {
+        return false;
+    };
+    let Some(path_var) = ctx.env.get("PATH").or_else(|| ctx.env.get("Path")) else {
+        return false;
+    };
+    std::env::split_paths(path_var).any(|dir| dir == parent)
+}
+
+/// Whether `binary` points inside a transient cache or temp directory (`npx`).
+pub fn is_ephemeral_binary(path: &Path) -> bool {
+    let text = path.to_string_lossy().to_ascii_lowercase();
+    if text.contains("_npx")
+        || text.contains("npm-cache")
+        || text.contains("npm_cache")
+        || text.contains("node_modules/.cache")
+        || text.contains("node_modules\\.cache")
+    {
+        return true;
+    }
+    let tmp = std::env::temp_dir();
+    !tmp.as_os_str().is_empty() && path.starts_with(&tmp)
+}
+
+fn binary_on_path(name: &str, env: &EnvSnapshot) -> bool {
+    let Some(path_var) = env.get("PATH").or_else(|| env.get("Path")) else {
+        return false;
+    };
+    let exts: &[&str] = if cfg!(windows) {
+        &["", ".exe", ".cmd", ".bat"]
+    } else {
+        &[""]
+    };
+    std::env::split_paths(path_var).any(|dir| {
+        exts.iter().any(|ext| {
+            let candidate = dir.join(format!("{name}{ext}"));
+            candidate.is_file()
+        })
+    })
 }
 
 /// Result of one adapter installation.
@@ -224,18 +339,68 @@ pub fn parse_common_signal(agent: &str, stdin: &str, default_cwd: &Path) -> Sign
 
 /// Hook command line for one adapter event.
 pub fn signal_command(binary: &Path, agent: &str, event: &str) -> String {
-    let bin = binary.to_string_lossy();
-    let bin = if bin.contains(' ') {
-        format!("\"{bin}\"")
-    } else {
-        bin.into_owned()
-    };
+    let bin = quote_command_token(&binary.to_string_lossy());
     format!("{bin} signal --agent {agent} --event {event}")
 }
 
-/// Whether a hook command was written by this adapter.
+fn quote_command_token(raw: &str) -> String {
+    let needs_quotes = raw.is_empty()
+        || raw
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '$' | '`' | '&' | '|' | ';'));
+    if !needs_quotes {
+        return raw.to_string();
+    }
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('"');
+    for ch in raw.chars() {
+        if matches!(ch, '"' | '$') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out.push('"');
+    out
+}
+
+fn split_command_tokens(command: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes: Option<char> = None;
+    let mut escape = false;
+    for ch in command.chars() {
+        if escape {
+            current.push(ch);
+            escape = false;
+            continue;
+        }
+        match (in_quotes, ch) {
+            (Some('"'), '\\') => escape = true,
+            (Some(q), c) if c == q => in_quotes = None,
+            (Some(_), c) => current.push(c),
+            (None, '"' | '\'') => in_quotes = Some(ch),
+            (None, c) if c.is_whitespace() => {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            }
+            (None, c) => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+/// Whether a hook command was written by this adapter (exact token match).
 pub fn is_managed_command(command: &str, agent: &str) -> bool {
-    command.contains(" signal ") && command.contains(&format!("--agent {agent}"))
+    let tokens = split_command_tokens(command);
+    let has_signal = tokens.iter().skip(1).any(|tok| tok == "signal");
+    let has_agent = tokens
+        .windows(2)
+        .any(|pair| pair[0] == "--agent" && pair[1] == agent);
+    has_signal && has_agent
 }
 
 /// Description of one wrapped hook (`hooks.<Event>[].hooks[]`).
@@ -306,7 +471,13 @@ pub fn read_json_object(path: &Path) -> Result<Value, AgentError> {
             if text.trim().is_empty() {
                 return Ok(json!({}));
             }
-            let value: Value = serde_json::from_str(&text)?;
+            let value: Value = match serde_json::from_str(&text) {
+                Ok(v) => v,
+                Err(first_err) => {
+                    let stripped = crate::theme::strip_jsonc(&text);
+                    serde_json::from_str(&stripped).map_err(|_| first_err)?
+                }
+            };
             if value.is_object() {
                 Ok(value)
             } else {
@@ -321,9 +492,75 @@ pub fn read_json_object(path: &Path) -> Result<Value, AgentError> {
     }
 }
 
+fn has_jsonc_comments(text: &str) -> bool {
+    let mut in_string = false;
+    let mut escape = false;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_string {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+        } else if ch == '/' && matches!(chars.peek(), Some('/' | '*')) {
+            return true;
+        }
+    }
+    false
+}
+
+fn detect_indent(text: &str) -> String {
+    for line in text.lines() {
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        if trimmed.starts_with('"') {
+            let prefix_len = line.len() - trimmed.len();
+            if prefix_len > 0 {
+                return line[..prefix_len].to_string();
+            }
+        }
+    }
+    "  ".to_string()
+}
+
 pub fn write_json(path: &Path, value: &Value) -> Result<(), AgentError> {
-    let mut text = serde_json::to_string_pretty(value)?;
-    text.push('\n');
+    let existing = fs::read_to_string(path).ok();
+    if let Some(ref raw) = existing {
+        if has_jsonc_comments(raw) {
+            return Err(AgentError::Invalid(format!(
+                "{} contains JSONC comments; refusing to overwrite comments silently",
+                path.display()
+            )));
+        }
+        let backup = path.with_file_name(format!(
+            "{}.tinydiff.bak",
+            path.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "settings.json".to_string())
+        ));
+        if !backup.exists() {
+            let _ = crate::session::write_atomic(&backup, raw.as_bytes());
+        }
+    }
+    let indent = existing
+        .as_deref()
+        .map(detect_indent)
+        .unwrap_or_else(|| "  ".to_string());
+    let trailing_newline = existing.as_deref().is_none_or(|raw| raw.ends_with('\n'));
+    let mut buf = Vec::new();
+    let formatter = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
+    let mut serializer = serde_json::Serializer::with_formatter(&mut buf, formatter);
+    serde::Serialize::serialize(value, &mut serializer)?;
+    let mut text = String::from_utf8(buf).map_err(|e| AgentError::Invalid(e.to_string()))?;
+    if trailing_newline {
+        text.push('\n');
+    }
     crate::session::write_atomic(path, text.as_bytes())?;
     Ok(())
 }
@@ -619,6 +856,7 @@ pub fn all() -> Vec<Box<dyn AgentAdapter>> {
         Box::new(claude::Claude),
         Box::new(codex::Codex),
         Box::new(gemini::Gemini),
+        Box::new(qwen::Qwen),
         Box::new(copilot::Copilot),
         Box::new(cursor::Cursor),
         Box::new(opencode::OpenCode),
@@ -636,31 +874,66 @@ pub fn protocol_for(id: &str) -> StdoutProtocol {
     by_id(id).map_or(StdoutProtocol::Empty, |adapter| adapter.stdout_protocol())
 }
 
+/// Outcome of a batch `setup` or `uninstall` run (collects per-agent errors
+/// rather than aborting midway after earlier agents were already modified).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchReport<T> {
+    pub results: Vec<T>,
+    pub errors: Vec<(&'static str, String)>,
+}
+
+/// CLI binary that proves an agent is installed even without a config dir.
+fn agent_binary(id: &str) -> Option<&'static str> {
+    match id {
+        "claude" => Some("claude"),
+        "cline" => Some("cline"),
+        "codex" => Some("codex"),
+        "copilot" => Some("copilot"),
+        "cursor" => Some("cursor-agent"),
+        "droid" => Some("droid"),
+        "gemini" => Some("gemini"),
+        "opencode" => Some("opencode"),
+        "qwen" => Some("qwen"),
+        _ => None,
+    }
+}
+
 /// Install adapters: detected ones by default, an explicit list, or all.
 pub fn run_setup(
     ctx: &AdapterContext,
     selected: &[String],
     all_agents: bool,
-) -> Result<Vec<InstallReport>, AgentError> {
+) -> Result<BatchReport<InstallReport>, AgentError> {
     for id in selected {
         if by_id(id).is_none() {
             return Err(AgentError::Invalid(format!("unknown agent `{id}`")));
         }
     }
-    let mut reports = Vec::new();
+    const NPM_FIX: &str = "Install globally first: npm i -g @tinydiff/cli && tinydiff setup";
+    if std::env::current_exe().is_ok_and(|exe| is_ephemeral_binary(&exe))
+        || is_ephemeral_binary(&ctx.binary)
+    {
+        return Err(AgentError::Invalid(NPM_FIX.to_string()));
+    }
+    let mut results = Vec::new();
+    let mut errors = Vec::new();
     for adapter in all() {
         let wanted = if all_agents {
             true
         } else if selected.is_empty() {
             adapter.detect(ctx)
+                || agent_binary(adapter.id()).is_some_and(|binary| binary_on_path(binary, &ctx.env))
         } else {
             selected.iter().any(|id| id == adapter.id())
         };
         if wanted {
-            reports.push(adapter.install(ctx)?);
+            match adapter.install(ctx) {
+                Ok(report) => results.push(report),
+                Err(error) => errors.push((adapter.id(), error.to_string())),
+            }
         }
     }
-    Ok(reports)
+    Ok(BatchReport { results, errors })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -672,19 +945,27 @@ pub struct UninstallReport {
 pub fn run_uninstall(
     ctx: &AdapterContext,
     selected: &[String],
-) -> Result<Vec<UninstallReport>, AgentError> {
-    let mut reports = Vec::new();
+) -> Result<BatchReport<UninstallReport>, AgentError> {
+    for id in selected {
+        if by_id(id).is_none() {
+            return Err(AgentError::Invalid(format!("unknown agent `{id}`")));
+        }
+    }
+    let mut results = Vec::new();
+    let mut errors = Vec::new();
     for adapter in all() {
         if !selected.is_empty() && !selected.iter().any(|id| id == adapter.id()) {
             continue;
         }
-        let changed = adapter.uninstall(ctx)?;
-        reports.push(UninstallReport {
-            id: adapter.id(),
-            changed,
-        });
+        match adapter.uninstall(ctx) {
+            Ok(changed) => results.push(UninstallReport {
+                id: adapter.id(),
+                changed,
+            }),
+            Err(error) => errors.push((adapter.id(), error.to_string())),
+        }
     }
-    Ok(reports)
+    Ok(BatchReport { results, errors })
 }
 
 // ---------------------------------------------------------------------------
@@ -770,7 +1051,20 @@ pub fn run_doctor(ctx: &AdapterContext, env: &EnvSnapshot, cwd: &Path) -> Doctor
     let mut checks = Vec::new();
 
     let terminal = crate::launcher::detect(env);
-    if terminal.supports_split() {
+    if terminal == crate::launcher::TerminalKind::Kitty {
+        match crate::launcher::check_kitty_remote() {
+            Ok(()) => checks.push(check(
+                "terminal split",
+                CheckStatus::Ok,
+                "Kitty: remote control enabled",
+            )),
+            Err(reason) => checks.push(check(
+                "terminal split",
+                CheckStatus::Warn,
+                format!("Kitty: {reason} (focus IPC still works with `tinydiff --follow`)"),
+            )),
+        }
+    } else if terminal.supports_split() {
         checks.push(check(
             "terminal split",
             CheckStatus::Ok,
@@ -781,8 +1075,9 @@ pub fn run_doctor(ctx: &AdapterContext, env: &EnvSnapshot, cwd: &Path) -> Doctor
             "terminal split",
             CheckStatus::Warn,
             format!(
-                "{}: no split API, focus IPC only (run `tinydiff --follow` manually)",
-                terminal.label()
+                "{}: no split API, focus IPC only ({})",
+                terminal.label(),
+                terminal.manual_hint()
             ),
         ));
     }
@@ -817,9 +1112,13 @@ pub fn run_doctor(ctx: &AdapterContext, env: &EnvSnapshot, cwd: &Path) -> Doctor
     }
 
     for adapter in all() {
-        let (status, detail) = match adapter.verify(ctx) {
+        let status = match adapter.verify(ctx) {
             VerifyStatus::Installed { path } => {
-                (CheckStatus::Ok, format!("installed · {}", path.display()))
+                if let Some(reason) = verify_hook_binary(&path, adapter.id(), env) {
+                    (CheckStatus::Warn, format!("{} · {reason}", path.display()))
+                } else {
+                    (CheckStatus::Ok, format!("installed · {}", path.display()))
+                }
             }
             VerifyStatus::Missing => (
                 CheckStatus::Warn,
@@ -829,7 +1128,22 @@ pub fn run_doctor(ctx: &AdapterContext, env: &EnvSnapshot, cwd: &Path) -> Doctor
                 (CheckStatus::Fail, format!("{} · {reason}", path.display()))
             }
         };
+        let (status, detail) = status;
         checks.push(check(format!("agent {}", adapter.id()), status, detail));
+    }
+
+    for adapter in all() {
+        if adapter.id() == "shell" {
+            continue;
+        }
+        let resolved = crate::theme::resolve(Some(adapter.id()), cwd, env);
+        if let Some(name) = resolved.unmapped {
+            checks.push(check(
+                format!("theme {}", adapter.id()),
+                CheckStatus::Warn,
+                format!("\"{name}\" is not mapped (using default)"),
+            ));
+        }
     }
 
     for adapter in all() {
@@ -846,13 +1160,15 @@ pub fn run_doctor(ctx: &AdapterContext, env: &EnvSnapshot, cwd: &Path) -> Doctor
         let outcome = crate::signal::execute(&request);
         let elapsed = outcome.elapsed;
         let contract = outcome.protocol == expected && outcome.stdout() == expected.bytes();
-        let fast = elapsed < std::time::Duration::from_millis(10);
+        let fast = elapsed < std::time::Duration::from_millis(50);
         let process = process_contract(adapter.id(), expected.bytes());
         let process_ok = !matches!(process, Some(Err(_)));
-        let status = if contract && fast && process_ok {
-            CheckStatus::Ok
-        } else {
+        let status = if !contract || !process_ok {
             CheckStatus::Fail
+        } else if !fast {
+            CheckStatus::Warn
+        } else {
+            CheckStatus::Ok
         };
         let detail = format!(
             "stdout {} · {:.2} ms · {} · {}",
@@ -873,4 +1189,47 @@ pub fn run_doctor(ctx: &AdapterContext, env: &EnvSnapshot, cwd: &Path) -> Doctor
     }
 
     DoctorReport { checks }
+}
+
+fn verify_hook_binary(path: &Path, agent: &str, env: &EnvSnapshot) -> Option<String> {
+    let root = read_json_object(path).ok()?;
+    let hooks = root.get("hooks")?.as_object()?;
+    for entries in hooks.values().filter_map(Value::as_array) {
+        for entry in entries {
+            let candidates: Vec<&str> =
+                if let Some(inner) = entry.get("hooks").and_then(Value::as_array) {
+                    inner
+                        .iter()
+                        .filter_map(|h| h.get("command").and_then(Value::as_str))
+                        .collect()
+                } else {
+                    entry
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .into_iter()
+                        .collect()
+                };
+            for cmd in candidates {
+                if !is_managed_command(cmd, agent) {
+                    continue;
+                }
+                let Some(bin) = split_command_tokens(cmd).into_iter().next() else {
+                    continue;
+                };
+                let bin_path = Path::new(&bin);
+                if is_ephemeral_binary(bin_path) {
+                    return Some(format!("hook binary `{bin}` points into a temp/npx cache"));
+                }
+                let exists = if bin_path.is_absolute() || bin.contains('/') || bin.contains('\\') {
+                    bin_path.is_file()
+                } else {
+                    binary_on_path(&bin, env)
+                };
+                if !exists {
+                    return Some(format!("hook binary `{bin}` not found"));
+                }
+            }
+        }
+    }
+    None
 }

@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use ratatui::crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+use ratatui::crossterm::event::{
+    DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture,
+};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::SetTitle;
 
@@ -43,6 +45,10 @@ struct Cli {
     #[arg(long, value_name = "KEY")]
     window_key: Option<String>,
 
+    /// Override the resolved theme (`auto`, `terminal`, or a preset name)
+    #[arg(long, value_name = "THEME")]
+    theme: Option<String>,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -68,12 +74,36 @@ enum Command {
     },
     /// Validate configs, the signal contract and terminal support
     Doctor,
+    /// Inspect resolved theme, provenance, and watched paths
+    Theme {
+        /// Print agent, config source, palette, and watch list
+        #[arg(long)]
+        explain: bool,
+        /// Agent id to inspect (defaults to active focus.json or shell)
+        #[arg(long, value_name = "AGENT")]
+        agent: Option<String>,
+        /// Repository path (defaults to current directory)
+        #[arg(value_name = "PATH")]
+        path: Option<PathBuf>,
+    },
+    /// Universal wrapper: launch any CLI agent with zero hooks (`tinydiff run -- <cmd>`)
+    Run {
+        /// Agent command and arguments after `--`
+        #[arg(last = true, required = true, value_name = "CMD")]
+        command: Vec<String>,
+    },
+    /// Open the rail now in this repository (clears any `q` dismissal)
+    Open {
+        /// Repository path (defaults to the current directory)
+        #[arg(value_name = "PATH")]
+        path: Option<PathBuf>,
+    },
     /// Hook entry point (stdout is protocol-sensitive)
     Signal {
         /// Adapter id, e.g. claude or gemini
         #[arg(long)]
         agent: String,
-        /// Lifecycle event: start, cwd, file, end
+        /// Lifecycle event: start, launch, turn-start, cwd, file, end
         #[arg(long, default_value = "cwd", value_parser = parse_event)]
         event: SignalEvent,
         /// Validate without launching or writing state
@@ -83,8 +113,9 @@ enum Command {
 }
 
 fn parse_event(value: &str) -> Result<SignalEvent, String> {
-    SignalEvent::parse(value)
-        .ok_or_else(|| format!("unknown event `{value}` (start, cwd, file, end)"))
+    SignalEvent::parse(value).ok_or_else(|| {
+        format!("unknown event `{value}` (start, launch, turn-start, cwd, file, end)")
+    })
 }
 
 fn main() -> ExitCode {
@@ -114,12 +145,13 @@ fn run_command(command: Command) -> ExitCode {
             let mut selected = agents;
             selected.extend(agent_flags);
             match agents::run_setup(&ctx, &selected, all) {
-                Ok(reports) if reports.is_empty() => {
+                Ok(batch) if batch.results.is_empty() && batch.errors.is_empty() => {
                     println!("tinydiff: no agents detected — run `tinydiff setup --all`");
+                    print_setup_ready(&ctx, &env, 0, true);
                     ExitCode::SUCCESS
                 }
-                Ok(reports) => {
-                    for report in reports {
+                Ok(batch) => {
+                    for report in &batch.results {
                         let state = if report.changed {
                             "installed"
                         } else {
@@ -131,11 +163,22 @@ fn run_command(command: Command) -> ExitCode {
                             .map(|path| path.display().to_string())
                             .collect();
                         println!("tinydiff: {} {state} ({})", report.id, files.join(", "));
-                        if let Some(note) = report.note {
+                        if let Some(note) = &report.note {
                             println!("          {note}");
                         }
                     }
-                    ExitCode::SUCCESS
+                    let healthy = batch.errors.is_empty();
+                    if !healthy {
+                        for (id, error) in &batch.errors {
+                            eprintln!("tinydiff: {id} failed: {error}");
+                        }
+                    }
+                    print_setup_ready(&ctx, &env, batch.results.len(), healthy);
+                    if healthy {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::FAILURE
+                    }
                 }
                 Err(error) => {
                     eprintln!("tinydiff: {error}");
@@ -144,8 +187,8 @@ fn run_command(command: Command) -> ExitCode {
             }
         }
         Command::Uninstall { agents } => match agents::run_uninstall(&ctx, &agents) {
-            Ok(reports) => {
-                for report in reports {
+            Ok(batch) => {
+                for report in batch.results {
                     let state = if report.changed {
                         "removed"
                     } else {
@@ -153,7 +196,14 @@ fn run_command(command: Command) -> ExitCode {
                     };
                     println!("tinydiff: {} {state}", report.id);
                 }
-                ExitCode::SUCCESS
+                if batch.errors.is_empty() {
+                    ExitCode::SUCCESS
+                } else {
+                    for (id, error) in &batch.errors {
+                        eprintln!("tinydiff: {id} failed: {error}");
+                    }
+                    ExitCode::FAILURE
+                }
             }
             Err(error) => {
                 eprintln!("tinydiff: {error}");
@@ -177,6 +227,179 @@ fn run_command(command: Command) -> ExitCode {
                 eprintln!("tinydiff: {} check(s) failed", report.failures());
                 ExitCode::FAILURE
             }
+        }
+        Command::Theme {
+            explain: _,
+            agent,
+            path,
+        } => {
+            let start = path.unwrap_or_else(|| PathBuf::from("."));
+            let repo = tinydiff::git::Repo::open(&start)
+                .map(|r| r.root().to_path_buf())
+                .unwrap_or(start);
+            let session = Session::from_env(&env, None);
+            let focus_agent = agent.or_else(|| {
+                session::read_focus(&session)
+                    .or_else(|| session::read_default_focus(&session))
+                    .map(|f| f.agent)
+            });
+            let terminal = tinydiff::terminal_colors::detect(&env);
+            let resolved = tinydiff::theme::resolve_with_terminal(
+                focus_agent.as_deref(),
+                &repo,
+                &env,
+                &terminal,
+                None,
+            );
+            println!("agent:    {}", focus_agent.as_deref().unwrap_or("shell"));
+            println!("repo:     {}", repo.display());
+            println!("source:   {}", resolved.source);
+            println!(
+                "terminal: {:?} (bg={})",
+                terminal.mode,
+                terminal
+                    .bg
+                    .map(|(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}"))
+                    .unwrap_or_else(|| "none".to_string())
+            );
+            let fmt_color = |c: ratatui::style::Color| match c {
+                ratatui::style::Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+                other => format!("{other:?}"),
+            };
+            println!(
+                "palette:  bg={} panel={} selected={} active={} border={} text={} muted={} accent={} added={} removed={}",
+                fmt_color(resolved.theme.bg),
+                fmt_color(resolved.theme.bg_panel),
+                fmt_color(resolved.theme.bg_selected),
+                fmt_color(resolved.theme.bg_active_file),
+                fmt_color(resolved.theme.border),
+                fmt_color(resolved.theme.text),
+                fmt_color(resolved.theme.text_muted),
+                fmt_color(resolved.theme.accent),
+                fmt_color(resolved.theme.added),
+                fmt_color(resolved.theme.removed),
+            );
+            if let Some(unmapped) = resolved.unmapped {
+                println!("warning:  theme \"{unmapped}\" is not mapped; using default");
+            }
+            println!("watch dirs:");
+            for dir in &resolved.watch {
+                println!("  {}", dir.display());
+            }
+            println!("watch files:");
+            for file in &resolved.watch_files {
+                println!("  {}", file.display());
+            }
+            ExitCode::SUCCESS
+        }
+        Command::Open { path } => run_open(path),
+        Command::Run { command } => run_wrapped_agent(&command, &env),
+    }
+}
+
+fn run_open(path: Option<PathBuf>) -> ExitCode {
+    run_rail(Cli {
+        path,
+        all: false,
+        width: None,
+        follow: false,
+        window_key: None,
+        theme: None,
+        command: None,
+    })
+}
+
+/// One-line reload command for the shell that launched setup.
+fn shell_reload_command(env: &EnvSnapshot) -> &'static str {
+    let shell = env
+        .get("SHELL")
+        .or_else(|| env.get("ComSpec"))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if shell.contains("zsh") {
+        "source ~/.zshrc"
+    } else if shell.contains("bash") {
+        "source ~/.bashrc"
+    } else if shell.contains("fish") {
+        "source ~/.config/fish/config.fish"
+    } else if cfg!(windows) || shell.contains("pwsh") || shell.contains("powershell") {
+        ". $PROFILE"
+    } else {
+        "source ~/.profile"
+    }
+}
+
+/// Fast, process-free check used at the end of `tinydiff setup`.
+fn print_setup_ready(ctx: &AdapterContext, env: &EnvSnapshot, hooked: usize, healthy: bool) {
+    let path_ok = agents::binary_is_on_path(ctx);
+    let split_ok = tinydiff::launcher::detect(env).supports_split();
+    let label = if healthy { "Ready" } else { "Partially ready" };
+    if healthy && io::stdout().is_terminal() && env.get("NO_COLOR").is_none() {
+        println!(
+            "tinydiff: \x1b[32m{label}\x1b[0m — {hooked} hook(s), PATH {}, split {}",
+            if path_ok { "ok" } else { "check" },
+            if split_ok { "ok" } else { "manual" }
+        );
+    } else {
+        println!(
+            "tinydiff: {label} — {hooked} hook(s), PATH {}, split {}",
+            if path_ok { "ok" } else { "check" },
+            if split_ok { "ok" } else { "manual" }
+        );
+    }
+    println!("tinydiff: reload: {}", shell_reload_command(env));
+}
+
+fn run_wrapped_agent(command: &[String], env: &EnvSnapshot) -> ExitCode {
+    let Some(program) = command.first() else {
+        return ExitCode::FAILURE;
+    };
+    let agent = std::path::Path::new(program)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "agent".to_string());
+    let base_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let cwd = command[1..]
+        .iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_dir())
+        .map(|p| if p.is_absolute() { p } else { base_cwd.join(p) })
+        .unwrap_or(base_cwd);
+
+    let _ = signal::execute(&SignalRequest {
+        agent: agent.clone(),
+        event: SignalEvent::Launch,
+        cwd: cwd.clone(),
+        stdin: String::new(),
+        dry_run: false,
+        auto: true,
+        env: env.clone(),
+    });
+
+    let status = std::process::Command::new(program)
+        .args(&command[1..])
+        .stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit())
+        .status();
+
+    let _ = signal::execute(&SignalRequest {
+        agent,
+        event: SignalEvent::End,
+        cwd,
+        stdin: String::new(),
+        dry_run: false,
+        auto: true,
+        env: env.clone(),
+    });
+
+    match status {
+        Ok(exit) => ExitCode::from(exit.code().unwrap_or(1) as u8),
+        Err(error) => {
+            eprintln!("tinydiff: failed to run `{program}`: {error}");
+            ExitCode::FAILURE
         }
     }
 }
@@ -230,7 +453,12 @@ fn run_rail(cli: Cli) -> ExitCode {
     };
     install_panic_hook();
     // Without this the tab bar shows the full executable path.
-    let _ = execute!(std::io::stdout(), EnableMouseCapture, SetTitle("tinydiff"));
+    let _ = execute!(
+        std::io::stdout(),
+        EnableMouseCapture,
+        EnableFocusChange,
+        SetTitle("tinydiff")
+    );
 
     let mut app = App::new(
         root.clone(),
@@ -243,12 +471,13 @@ fn run_rail(cli: Cli) -> ExitCode {
             width: cli.width,
             session: Some(session.clone()),
             follow: cli.follow,
+            theme: cli.theme,
         },
     );
     let _ = session::register_rail(&session, &root.to_string_lossy());
     let result = event::run(&mut app, &mut terminal);
 
-    let _ = execute!(std::io::stdout(), DisableMouseCapture);
+    let _ = execute!(std::io::stdout(), DisableFocusChange, DisableMouseCapture);
     ratatui::restore();
 
     match result {

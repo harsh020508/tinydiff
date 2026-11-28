@@ -39,7 +39,7 @@ function main() {
   } catch {
     fail(
       `the optional dependency ${packageName} is missing. ` +
-        'Reinstall with `npm install -g tinydiff` (or use `npx tinydiff@latest`).'
+        'Reinstall with `npm i -g @tinydiff/cli` (or use `npx @tinydiff/cli@latest`).'
     );
     return;
   }
@@ -51,7 +51,7 @@ function main() {
   if (!fs.existsSync(binary)) {
     fail(
       `the ${packageName} package does not contain bin/${executable}. ` +
-        'Reinstall with `npm install -g tinydiff`.'
+        'Reinstall with `npm i -g @tinydiff/cli`.'
     );
     return;
   }

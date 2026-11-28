@@ -2,17 +2,34 @@
 # tinydiff one-line installer for macOS and Linux.
 #
 #   curl -fsSL https://raw.githubusercontent.com/harsh020508/tinydiff/main/scripts/install.sh | sh
+#   curl -fsSL .../install.sh | sh -s -- --no-setup
 #
 # Overrides:
 #   TINYDIFF_VERSION=v0.1.0     install a specific release
 #   TINYDIFF_INSTALL_DIR=...    install somewhere other than ~/.local/bin
 #   TINYDIFF_REPO=owner/repo    use a fork
+#   TINYDIFF_SHELL=bash|zsh|fish  override shell detection
 
 set -eu
 
 REPO="${TINYDIFF_REPO:-harsh020508/tinydiff}"
 VERSION="${TINYDIFF_VERSION:-latest}"
 INSTALL_DIR="${TINYDIFF_INSTALL_DIR:-$HOME/.local/bin}"
+RUN_SETUP=1
+
+for arg in "$@"; do
+  case "$arg" in
+    --no-setup) RUN_SETUP=0 ;;
+    -h | --help)
+      printf 'usage: install.sh [--no-setup]\n'
+      exit 0
+      ;;
+    *)
+      printf 'tinydiff: unknown option: %s\n' "$arg" >&2
+      exit 2
+      ;;
+  esac
+done
 
 info() { printf 'tinydiff: %s\n' "$*"; }
 die() {
@@ -22,6 +39,7 @@ die() {
 
 command -v curl >/dev/null 2>&1 || die "curl is required"
 command -v tar >/dev/null 2>&1 || die "tar is required"
+command -v grep >/dev/null 2>&1 || die "grep is required"
 
 os="$(uname -s)"
 arch="$(uname -m)"
@@ -57,11 +75,24 @@ archive="tinydiff-$target.tar.gz"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
+no_release() {
+  die "no published release for $REPO yet; use 'npm i -g @tinydiff/cli && tinydiff setup' or 'cargo install tinydiff && tinydiff setup'"
+}
+
+download() {
+  url="$1"
+  dest="$2"
+  code="$(curl -sSL -o "$dest" -w '%{http_code}' "$url" 2>/dev/null || printf '000')"
+  if [ "$code" = "404" ]; then
+    no_release
+  elif [ "$code" != "200" ]; then
+    die "download failed ($code): $url"
+  fi
+}
+
 info "downloading $archive"
-curl -fsSL "$base/$archive" -o "$tmp/$archive" ||
-  die "download failed: $base/$archive"
-curl -fsSL "$base/$archive.sha256" -o "$tmp/$archive.sha256" ||
-  die "checksum download failed: $base/$archive.sha256"
+download "$base/$archive" "$tmp/$archive"
+download "$base/$archive.sha256" "$tmp/$archive.sha256"
 
 expected="$(awk 'NR==1 {print $1}' "$tmp/$archive.sha256")"
 if command -v sha256sum >/dev/null 2>&1; then
@@ -80,11 +111,50 @@ install -m 0755 "$tmp/tinydiff" "$INSTALL_DIR/tinydiff" 2>/dev/null ||
     chmod 0755 "$INSTALL_DIR/tinydiff"
   }
 
-info "installed $("$INSTALL_DIR/tinydiff" --version 2>/dev/null || echo tinydiff) to $INSTALL_DIR/tinydiff"
+# Pick one rc file for this shell and add the install dir to PATH once.
+case "${TINYDIFF_SHELL:-${SHELL:-}}" in
+  *zsh | zsh) shell_rc="$HOME/.zshrc"; reload="source ~/.zshrc" ;;
+  *bash | bash) shell_rc="$HOME/.bashrc"; reload="source ~/.bashrc" ;;
+  *fish | fish)
+    shell_rc="$HOME/.config/fish/config.fish"
+    reload="source ~/.config/fish/config.fish"
+    ;;
+  *)
+    if [ -f "$HOME/.zshrc" ]; then
+      shell_rc="$HOME/.zshrc"
+      reload="source ~/.zshrc"
+    elif [ -f "$HOME/.bashrc" ]; then
+      shell_rc="$HOME/.bashrc"
+      reload="source ~/.bashrc"
+    else
+      shell_rc="$HOME/.profile"
+      reload="source ~/.profile"
+    fi
+    ;;
+esac
+
 case ":$PATH:" in
   *":$INSTALL_DIR:"*) ;;
-  *) info "add it to PATH: export PATH=\"$INSTALL_DIR:\$PATH\"" ;;
+  *)
+    mkdir -p "$(dirname "$shell_rc")"
+    [ -f "$shell_rc" ] || : >"$shell_rc"
+    case "$shell_rc" in
+      *fish/config.fish) path_line="fish_add_path $INSTALL_DIR" ;;
+      *) path_line="export PATH=\"$INSTALL_DIR:\$PATH\"" ;;
+    esac
+    grep -Fq "$path_line" "$shell_rc" 2>/dev/null ||
+      printf '\n# tinydiff\n%s\n' "$path_line" >>"$shell_rc"
+    PATH="$INSTALL_DIR:$PATH"
+    ;;
 esac
-info "configuring detected agents"
-"$INSTALL_DIR/tinydiff" setup || info "setup skipped; run 'tinydiff setup' after installing an agent"
-info "run your agent in a supported terminal; the rail opens automatically"
+
+info "installed $("$INSTALL_DIR/tinydiff" --version 2>/dev/null || printf 'tinydiff') to $INSTALL_DIR/tinydiff"
+if [ "$RUN_SETUP" -eq 1 ]; then
+  info "configuring detected agents"
+  "$INSTALL_DIR/tinydiff" setup </dev/null ||
+    info "setup skipped; run 'tinydiff setup' after installing an agent"
+fi
+
+printf 'tinydiff: ready — reload: %s\n' "$reload"
+printf 'tinydiff: test:   cd <repo> && claude  (or opencode)\n'
+printf 'tinydiff: manual: cd <repo> && tinydiff open\n'

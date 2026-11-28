@@ -190,8 +190,31 @@ fn shared_presets_available_to_every_agent() {
 fn explicit_system_or_ansi_means_reset() {
     for name in ["system", "ansi"] {
         let theme = preset(name, Mode::Dark).expect("system preset");
-        assert_eq!(theme, Theme::plain(), "{name}");
+        assert_eq!(theme, Theme::system(), "{name}");
+        assert_eq!(theme.bg, Color::Reset);
+        assert_ne!(theme.added, theme.removed);
+        assert_ne!(theme.added, Color::Reset);
+        assert_ne!(theme.removed, Color::Reset);
     }
+}
+
+#[test]
+fn tinydiff_theme_terminal_uses_detected_bg_wash() {
+    let home = temp("terminal-bg-home");
+    let env = home_env(
+        &home,
+        &[
+            ("TINYDIFF_THEME", "terminal"),
+            ("TINYDIFF_TERMINAL_BG", "#faf8f4"),
+        ],
+    );
+    let resolved = resolve(Some("claude"), &home, &env);
+    assert_eq!(resolved.theme.bg, Color::Reset);
+    assert_eq!(resolved.theme.added, Color::Green);
+    assert_eq!(resolved.theme.removed, Color::Red);
+    assert_ne!(resolved.theme.added_bg, Color::Reset);
+    assert_ne!(resolved.theme.removed_bg, Color::Reset);
+    let _ = fs::remove_dir_all(&home);
 }
 
 #[test]
@@ -386,7 +409,7 @@ fn opencode_custom_theme_none_and_system() {
     let repo = temp("opencode-system-repo");
     write(&repo.join("tui.json"), r##"{ "theme": "system" }"##);
     let resolved = resolve(Some("opencode"), &repo, &home_env(&home, &[]));
-    assert_eq!(resolved.theme, Theme::plain(), "{}", resolved.source);
+    assert_eq!(resolved.theme, Theme::system(), "{}", resolved.source);
     let _ = fs::remove_dir_all(&home);
     let _ = fs::remove_dir_all(&repo);
 }
@@ -453,7 +476,7 @@ fn claude_repo_settings_local_wins_and_ansi_maps_to_system() {
     );
     // `*ansi*` -> system (Reset); `*light*`/`*ansi*` matching order: ansi checked first.
     let resolved = resolve(Some("claude"), &repo, &home_env(&home, &[]));
-    assert_eq!(resolved.theme, Theme::plain(), "{}", resolved.source);
+    assert_eq!(resolved.theme, Theme::system(), "{}", resolved.source);
     let _ = fs::remove_dir_all(&home);
     let _ = fs::remove_dir_all(&repo);
 }
@@ -467,7 +490,7 @@ fn claude_ansi_dark_maps_to_system() {
         r##"{ "theme": "dark-ansi" }"##,
     );
     let resolved = resolve(Some("claude"), &repo, &home_env(&home, &[]));
-    assert_eq!(resolved.theme, Theme::plain());
+    assert_eq!(resolved.theme, Theme::system());
     let _ = fs::remove_dir_all(&home);
     let _ = fs::remove_dir_all(&repo);
 }
@@ -492,20 +515,35 @@ fn claude_custom_slug_reads_themes_dir() {
     let repo = temp("claude-custom-repo");
     write(
         &home.join(".claude/settings.json"),
-        r##"{ "theme": "custom:ocean" }"##,
+        r##"{ "theme": "custom:dracula" }"##,
     );
     write(
-        &home.join(".claude/themes/ocean.json"),
-        r##"{ "theme": { "background": "#0a1f2b", "text": "#d7e8f0", "primary": "#56b6c2" } }"##,
+        &home.join(".claude/themes/dracula.json"),
+        r##"{
+            "name": "Dracula",
+            "base": "dark",
+            "overrides": {
+                "claude": "#bd93f9",
+                "text": "#f8f8f2",
+                "success": "#50fa7b",
+                "error": "#ff5555",
+                "diffAdded": "#14532d",
+                "diffRemoved": "#7f1d1d",
+                "diffAddedWord": "#166534",
+                "diffRemovedWord": "#991b1b"
+            }
+        }"##,
     );
     let resolved = resolve(Some("claude"), &repo, &home_env(&home, &[]));
-    assert_eq!(
-        rgb_of(resolved.theme.bg),
-        (0x0a, 0x1f, 0x2b),
-        "{}",
-        resolved.source
-    );
-    assert_eq!(rgb_of(resolved.theme.accent), (0x56, 0xb6, 0xc2));
+    assert_eq!(rgb_of(resolved.theme.bg), rgb_of(CLAUDE.theme().bg));
+    assert_eq!(rgb_of(resolved.theme.accent), (0xbd, 0x93, 0xf9));
+    assert_eq!(rgb_of(resolved.theme.text), (0xf8, 0xf8, 0xf2));
+    assert_eq!(rgb_of(resolved.theme.added), (0x50, 0xfa, 0x7b));
+    assert_eq!(rgb_of(resolved.theme.removed), (0xff, 0x55, 0x55));
+    assert_eq!(rgb_of(resolved.theme.added_bg), (0x14, 0x53, 0x2d));
+    assert_eq!(rgb_of(resolved.theme.removed_bg), (0x7f, 0x1d, 0x1d));
+    assert_eq!(rgb_of(resolved.theme.added_word_bg), (0x16, 0x65, 0x34));
+    assert_eq!(rgb_of(resolved.theme.removed_word_bg), (0x99, 0x1b, 0x1b));
     assert!(
         resolved.watch.iter().any(|dir| dir.ends_with("themes")),
         "{:?}",
@@ -513,6 +551,58 @@ fn claude_custom_slug_reads_themes_dir() {
     );
     let _ = fs::remove_dir_all(&home);
     let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn claude_explicit_dark_and_daltonized_ignore_colorfgbg() {
+    let home = temp("claude-explicit-dark-home");
+    let repo = temp("claude-explicit-dark-repo");
+    write(&home.join(".claude.json"), r#"{ "theme": "dark" }"#);
+    let light_env = home_env(&home, &[("COLORFGBG", "0;15")]);
+    let resolved = resolve(Some("claude"), &repo, &light_env);
+    assert_eq!(resolved.theme, agent_default("claude", Mode::Dark));
+
+    write(
+        &home.join(".claude.json"),
+        r#"{ "theme": "dark-daltonized" }"#,
+    );
+    let daltonized = resolve(Some("claude"), &repo, &light_env);
+    assert_eq!(daltonized.theme.bg, agent_default("claude", Mode::Dark).bg);
+    assert_ne!(
+        daltonized.theme.added,
+        agent_default("claude", Mode::Dark).added
+    );
+    let _ = fs::remove_dir_all(&home);
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn gemini_default_uses_gemini_palette_and_claude_config_dir_claude_json() {
+    let home = temp("gemini-def-home");
+    let repo = temp("gemini-def-repo");
+    write(
+        &home.join(".gemini/settings.json"),
+        r#"{ "ui": { "theme": "Default" } }"#,
+    );
+    let resolved = resolve(Some("gemini"), &repo, &home_env(&home, &[]));
+    assert_eq!(resolved.theme, agent_default("gemini", Mode::Dark));
+
+    let cfg = home.join("alt-claude");
+    write(&cfg.join(".claude.json"), r#"{ "theme": "light" }"#);
+    let c_env = home_env(&home, &[("CLAUDE_CONFIG_DIR", cfg.to_str().unwrap())]);
+    let c_res = resolve(Some("claude"), &repo, &c_env);
+    assert_eq!(c_res.theme, agent_default("claude", Mode::Light));
+    let _ = fs::remove_dir_all(&home);
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn parse_color_formats() {
+    assert_eq!(parse_color("#abc"), Some(Color::Rgb(0xaa, 0xbb, 0xcc)));
+    assert_eq!(parse_color("rgb(10, 20, 30)"), Some(Color::Rgb(10, 20, 30)));
+    assert_eq!(parse_color("ansi256(196)"), Some(Color::Indexed(196)));
+    assert_eq!(parse_color("ansi:red"), Some(Color::Red));
+    assert_eq!(parse_color("ansi:cyanBright"), Some(Color::LightCyan));
 }
 
 #[test]

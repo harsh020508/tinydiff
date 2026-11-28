@@ -173,22 +173,152 @@ fn all_agent_specific_configs_are_read() {
 }
 
 #[test]
+fn t7_generated_palettes_unmapped_warnings_and_gemini_cli_home() {
+    let home = temp("t7-home");
+    let repo = temp("t7-repo");
+    let env = home_env(&home, &[]);
+
+    // OpenCode upstream themes.
+    for name in [
+        "github",
+        "orng",
+        "lucent-orng",
+        "osaka-jade",
+        "carbonfox",
+        "flexoki",
+        "mercury",
+        "synthwave84",
+    ] {
+        write(
+            &home.join(".local/state/opencode/kv.json"),
+            &format!(r##"{{ "theme": "{name}", "theme_mode": "dark" }}"##),
+        );
+        let resolved = theme::resolve(Some("opencode"), &repo, &env);
+        assert!(
+            resolved.unmapped.is_none(),
+            "{name} should be mapped, got {}",
+            resolved.source
+        );
+        assert!(
+            resolved.source.contains(name),
+            "{name} source: {}",
+            resolved.source
+        );
+    }
+
+    // Gemini upstream light themes must stay light even on dark terminal.
+    for name in ["Google Code", "Xcode"] {
+        write(
+            &repo.join(".gemini/settings.json"),
+            &format!(r##"{{ "ui": {{ "theme": "{name}" }} }}"##),
+        );
+        let resolved = theme::resolve(Some("gemini"), &repo, &env);
+        assert!(resolved.unmapped.is_none(), "{name} should be mapped");
+        assert_eq!(resolved.theme.bg, Color::Rgb(0xff, 0xff, 0xff));
+    }
+    fs::remove_dir_all(repo.join(".gemini")).unwrap();
+
+    // GEMINI_CLI_HOME relocation.
+    let g_home = temp("t7-gemini-home");
+    write(
+        &g_home.join(".gemini/settings.json"),
+        r##"{ "ui": { "theme": "Shades Of Purple" } }"##,
+    );
+    let g_env = home_env(&home, &[("GEMINI_CLI_HOME", g_home.to_str().unwrap())]);
+    let g_res = theme::resolve(Some("gemini"), &repo, &g_env);
+    assert!(g_res.unmapped.is_none());
+    assert_eq!(g_res.theme.bg, Color::Rgb(0x1e, 0x1e, 0x3f));
+
+    // Unmapped theme name reports source and unmapped field, and App emits one toast.
+    write(
+        &repo.join(".codex/config.toml"),
+        "[tui]\ntheme = \"two-face\"\n",
+    );
+    let c_res = theme::resolve(Some("codex"), &repo, &env);
+    assert_eq!(c_res.unmapped.as_deref(), Some("two-face"));
+    assert_eq!(c_res.source, "codex:unmapped(two-face)");
+
+    let mut app = tinydiff::app::App::new(repo.clone(), tinydiff::app::Options::default());
+    app.agent = Some("codex".to_string());
+    app.refresh_theme_with(&env);
+    assert!(app.toast.is_some());
+
+    // Qwen Code (`~/.qwen/settings.json`).
+    write(
+        &home.join(".qwen/settings.json"),
+        r##"{ "ui": { "theme": "nord" } }"##,
+    );
+    assert_eq!(
+        theme::resolve(Some("qwen"), &repo, &env).theme,
+        theme::preset("nord", Mode::Dark).unwrap()
+    );
+
+    // Custom agent registry (`~/.config/tinydiff/agents.toml`).
+    write(
+        &home.join(".config/tinydiff/agents.toml"),
+        "[[agent]]\nname = \"mybot\"\nconfig = \"~/.config/mybot/config.json\"\nkey = \"ui.theme\"\nformat = \"json\"\n",
+    );
+    write(
+        &home.join(".config/mybot/config.json"),
+        r##"{ "ui": { "theme": "dracula" } }"##,
+    );
+    assert_eq!(
+        theme::resolve(Some("mybot"), &repo, &env).theme,
+        theme::preset("dracula", Mode::Dark).unwrap()
+    );
+
+    // OpenCode v2 `cli.json` (`{ "theme": { "name": "zenburn" } }`) beats stale `kv.json`.
+    write(
+        &home.join(".local/state/opencode/kv.json"),
+        r##"{ "theme": "nord" }"##,
+    );
+    let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(home.join(".local/state/opencode/kv.json"))
+        .unwrap()
+        .set_modified(old_time)
+        .unwrap();
+    write(
+        &home.join(".config/opencode/cli.json"),
+        r##"{ "$schema": "https://opencode.ai/v2/cli.json", "theme": { "name": "zenburn" } }"##,
+    );
+    let oc_v2 = theme::resolve(Some("opencode"), &repo, &env);
+    assert_eq!(oc_v2.theme, theme::preset("zenburn", Mode::Dark).unwrap());
+    assert!(
+        oc_v2.watch_files.iter().any(|p| p.ends_with("cli.json")),
+        "{:?}",
+        oc_v2.watch_files
+    );
+
+    let _ = fs::remove_dir_all(&home);
+    let _ = fs::remove_dir_all(&repo);
+    let _ = fs::remove_dir_all(&g_home);
+}
+
+#[test]
 fn claude_custom_slug_and_opencode_custom_defs() {
     let home = temp("custom-home");
     let repo = temp("custom-repo");
     let env = home_env(&home, &[]);
 
-    // Claude `custom:<slug>`.
+    // Claude `custom:<slug>` in the documented overrides schema.
     write(
         &home.join(".claude/settings.json"),
-        r##"{ "theme": "custom:mine" }"##,
+        r##"{ "theme": "custom:dracula" }"##,
     );
     write(
-        &home.join(".claude/themes/mine.json"),
-        r##"{ "theme": { "background": "#101418" } }"##,
+        &home.join(".claude/themes/dracula.json"),
+        r##"{ "name": "Dracula", "base": "dark", "overrides": { "claude": "#bd93f9", "error": "#ff5555", "success": "#50fa7b", "diffAdded": "#14532d", "diffRemoved": "#7f1d1d", "diffAddedWord": "#166534", "diffRemovedWord": "#991b1b" } }"##,
     );
     let theme = theme::resolve(Some("claude"), &repo, &env).theme;
-    assert_eq!(theme.bg, Color::Rgb(0x10, 0x14, 0x18));
+    assert_eq!(theme.accent, Color::Rgb(0xbd, 0x93, 0xf9));
+    assert_eq!(theme.added, Color::Rgb(0x50, 0xfa, 0x7b));
+    assert_eq!(theme.removed, Color::Rgb(0xff, 0x55, 0x55));
+    assert_eq!(theme.added_bg, Color::Rgb(0x14, 0x53, 0x2d));
+    assert_eq!(theme.removed_bg, Color::Rgb(0x7f, 0x1d, 0x1d));
+    assert_eq!(theme.added_word_bg, Color::Rgb(0x16, 0x65, 0x34));
+    assert_eq!(theme.removed_word_bg, Color::Rgb(0x99, 0x1b, 0x1b));
 
     // OpenCode custom `defs` + `theme`.
     write(&repo.join("tui.json"), r##"{ "theme": "oc" }"##);
@@ -215,10 +345,12 @@ fn system_and_ansi_explicit_maps_to_reset() {
         &repo.join(".claude/settings.json"),
         r##"{ "theme": "dark-ansi" }"##,
     );
-    assert_eq!(
-        theme::resolve(Some("claude"), &repo, &env).theme,
-        Theme::plain()
-    );
+    let claude_ansi = theme::resolve(Some("claude"), &repo, &env).theme;
+    assert_eq!(claude_ansi, Theme::system());
+    assert_eq!(claude_ansi.bg, Color::Reset);
+    assert_ne!(claude_ansi.added, claude_ansi.removed);
+    assert_ne!(claude_ansi.added, Color::Reset);
+    assert_ne!(claude_ansi.removed, Color::Reset);
 
     write(
         &repo.join(".codex/config.toml"),
@@ -226,7 +358,7 @@ fn system_and_ansi_explicit_maps_to_reset() {
     );
     assert_eq!(
         theme::resolve(Some("codex"), &repo, &env).theme,
-        Theme::plain()
+        Theme::system()
     );
 
     let _ = fs::remove_dir_all(&home);
@@ -264,6 +396,34 @@ fn live_reload_fires_on_atomic_temp_file_rename() {
     assert!(
         wait_theme_changed(&rx, Duration::from_secs(5)),
         "no Event::ThemeChanged after atomic rename"
+    );
+
+    // Second atomic rename must also be detected (no stale inode watch).
+    write(&tmp, r##"{ "theme": "dracula" }"##);
+    fs::rename(&tmp, &target).expect("second atomic rename");
+    assert!(
+        wait_theme_changed(&rx, Duration::from_secs(5)),
+        "no Event::ThemeChanged after second atomic rename"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn theme_watch_ignores_unrelated_file_noise() {
+    let dir = temp("noise");
+    let target = dir.join("settings.json");
+    write(&target, r##"{ "theme": "nord" }"##);
+    let (events, rx) = channel::<Event>();
+    let _handle = watcher::spawn_theme_watch_targets(vec![dir.clone()], vec![target], events);
+    std::thread::sleep(Duration::from_millis(150));
+
+    let noise = dir.join("unrelated.log");
+    for i in 0..200 {
+        write(&noise, &format!("line {i}\n"));
+    }
+    assert!(
+        !wait_theme_changed(&rx, Duration::from_millis(450)),
+        "unrelated file writes must not emit Event::ThemeChanged"
     );
     let _ = fs::remove_dir_all(&dir);
 }
@@ -312,8 +472,14 @@ fn theme_watch_retargets_directories() {
 fn event_theme_changed_re_resolves_app_theme() {
     use tinydiff::app::{App, Options};
     let mut app = App::new(PathBuf::from("/tmp/whatever"), Options::default());
+    app.refresh_theme();
+    let _ = app.take_redraw();
     let jobs = app.handle(Event::ThemeChanged);
     assert!(jobs.is_empty());
+    assert!(
+        !app.take_redraw(),
+        "unchanged theme on Event::ThemeChanged should not schedule a redraw"
+    );
 }
 
 #[test]

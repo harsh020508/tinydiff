@@ -102,7 +102,16 @@ fn file_line(app: &App, theme: &Theme, file: usize, selected: bool, width: u16) 
     } else {
         theme.bg
     };
-    let styled = |text: String, style: Style| Span::styled(text, style.bg(bg));
+    let reverse_selected = selected && bg == Color::Reset && theme.accent != Color::Reset;
+    let styled = |text: String, style: Style| {
+        let style = style.bg(bg);
+        let style = if reverse_selected {
+            style.add_modifier(Modifier::REVERSED)
+        } else {
+            style
+        };
+        Span::styled(text, style)
+    };
 
     let inner = inner_width(width);
     let (directory, name) = split_path(&change.path);
@@ -274,10 +283,12 @@ fn diff_spans(
                 })
                 .bg(base_bg),
         ));
-        spans.push(Span::styled(
-            sign.to_string(),
-            Style::default().fg(sign_color).bg(base_bg),
-        ));
+        let mut sign_style = Style::default().fg(sign_color).bg(base_bg);
+        if base_bg == Color::Reset && line.kind != LineKind::Context && theme.added != Color::Reset
+        {
+            sign_style = sign_style.add_modifier(Modifier::REVERSED | Modifier::BOLD);
+        }
+        spans.push(Span::styled(sign.to_string(), sign_style));
         spans.push(Span::styled(" ", Style::default().bg(base_bg)));
     } else {
         spans.push(Span::styled(

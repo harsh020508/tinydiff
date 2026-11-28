@@ -159,6 +159,8 @@ pub struct Focus {
     pub agent: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_checkpoint: Option<String>,
     pub window_key: String,
     pub updated_at: u64,
 }
@@ -198,6 +200,11 @@ pub fn detect_window_key(env: &EnvSnapshot) -> String {
         Some(("zellij", session.to_string()))
     } else if let Some(listen) = env.get("KITTY_LISTEN_ON").filter(|value| !value.is_empty()) {
         Some(("kitty", listen.to_string()))
+    } else if env
+        .get("ITERM_SESSION_ID")
+        .is_some_and(|value| !value.is_empty())
+    {
+        Some(("iterm", "iterm".to_string()))
     } else {
         env.get("KITTY_WINDOW_ID")
             .filter(|value| !value.is_empty())
@@ -445,6 +452,7 @@ mod tests {
             repo_root: "/tmp/app".to_string(),
             agent: "claude".to_string(),
             session_id: Some("sess_1".to_string()),
+            turn_checkpoint: None,
             window_key: "default".to_string(),
             updated_at: now_secs(),
         };

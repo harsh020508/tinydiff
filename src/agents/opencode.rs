@@ -37,6 +37,19 @@ const signal = (event, directory) => {
 };
 
 const EVENTS = { "session.created": "start", "file.edited": "file", "session.deleted": "end" };
+const activeTurns = new Set();
+const lastTurnAt = new Map();
+const TURN_DEBOUNCE_MS = 1000;
+
+const emitTurnStart = (sessionId, directory) => {
+  const key = typeof sessionId === "string" && sessionId.length > 0 ? sessionId : "__default__";
+  const now = Date.now();
+  const prev = lastTurnAt.get(key) ?? 0;
+  if (activeTurns.has(key) || now - prev < TURN_DEBOUNCE_MS) return;
+  activeTurns.add(key);
+  lastTurnAt.set(key, now);
+  signal("turn-start", directory);
+};
 
 export default {
   id: "tinydiff",
@@ -50,9 +63,26 @@ export default {
         // No arguments: the signature differs across 2.x and everything else
         // about the stream is identical. Unknown event types are ignored below.
         for await (const event of ctx.event.subscribe()) {
+          const dir = event.location?.directory ?? fallback;
           const kind = EVENTS[event?.type];
           if (typeof kind === "string") {
-            signal(kind, event.location?.directory ?? fallback);
+            signal(kind, dir);
+            continue;
+          }
+          if (event?.type === "session.status") {
+            const statusType = event.properties?.status?.type;
+            const sid = event.properties?.sessionID ?? event.properties?.sessionId;
+            if (statusType === "busy") {
+              emitTurnStart(sid, dir);
+            } else if (statusType === "idle") {
+              activeTurns.delete(typeof sid === "string" && sid.length > 0 ? sid : "__default__");
+            }
+          } else if (event?.type === "session.idle") {
+            const sid = event.properties?.sessionID ?? event.properties?.sessionId;
+            activeTurns.delete(typeof sid === "string" && sid.length > 0 ? sid : "__default__");
+          } else if (event?.type === "message.updated" && event.properties?.info?.role === "user") {
+            const sid = event.properties?.info?.sessionID ?? event.properties?.info?.sessionId;
+            emitTurnStart(sid, dir);
           }
         }
       } catch (_) {
@@ -66,7 +96,7 @@ export default {
 pub struct OpenCode;
 
 fn config(ctx: &AdapterContext) -> PathBuf {
-    ctx.path(".config/opencode/plugins/tinydiff.js")
+    ctx.opencode_dir().join("plugins/tinydiff.js")
 }
 
 fn is_ours(text: &str) -> bool {
@@ -83,7 +113,7 @@ impl AgentAdapter for OpenCode {
     }
 
     fn detect(&self, ctx: &AdapterContext) -> bool {
-        ctx.path(".config/opencode").is_dir()
+        ctx.opencode_dir().is_dir()
     }
 
     fn stdout_protocol(&self) -> StdoutProtocol {

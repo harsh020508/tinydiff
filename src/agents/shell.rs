@@ -43,11 +43,16 @@ opencode() { _tinydiff_launch opencode "$@"; command opencode "$@"; }
 claude() { _tinydiff_launch claude "$@"; command claude "$@"; }
 codex() { _tinydiff_launch codex "$@"; command codex "$@"; }
 gemini() { _tinydiff_launch gemini "$@"; command gemini "$@"; }
+qwen() { _tinydiff_launch qwen "$@"; command qwen "$@"; }
 copilot() { _tinydiff_launch copilot "$@"; command copilot "$@"; }
 cursor-agent() { _tinydiff_launch cursor "$@"; command cursor-agent "$@"; }
 droid() { _tinydiff_launch droid "$@"; command droid "$@"; }
 cline() { _tinydiff_launch cline "$@"; command cline "$@"; }
 aider() { _tinydiff_launch aider "$@"; command aider "$@"; }
+amp() { _tinydiff_launch amp "$@"; command amp "$@"; }
+goose() { _tinydiff_launch goose "$@"; command goose "$@"; }
+crush() { _tinydiff_launch crush "$@"; command crush "$@"; }
+kiro() { _tinydiff_launch kiro "$@"; command kiro "$@"; }
 # <<< tinydiff shell hook <<<
 "#;
 
@@ -76,11 +81,16 @@ opencode() { _tinydiff_launch opencode "$@"; command opencode "$@"; }
 claude() { _tinydiff_launch claude "$@"; command claude "$@"; }
 codex() { _tinydiff_launch codex "$@"; command codex "$@"; }
 gemini() { _tinydiff_launch gemini "$@"; command gemini "$@"; }
+qwen() { _tinydiff_launch qwen "$@"; command qwen "$@"; }
 copilot() { _tinydiff_launch copilot "$@"; command copilot "$@"; }
 cursor-agent() { _tinydiff_launch cursor "$@"; command cursor-agent "$@"; }
 droid() { _tinydiff_launch droid "$@"; command droid "$@"; }
 cline() { _tinydiff_launch cline "$@"; command cline "$@"; }
 aider() { _tinydiff_launch aider "$@"; command aider "$@"; }
+amp() { _tinydiff_launch amp "$@"; command amp "$@"; }
+goose() { _tinydiff_launch goose "$@"; command goose "$@"; }
+crush() { _tinydiff_launch crush "$@"; command crush "$@"; }
+kiro() { _tinydiff_launch kiro "$@"; command kiro "$@"; }
 # <<< tinydiff shell hook <<<
 "#;
 
@@ -155,11 +165,16 @@ function global:opencode { Invoke-TinydiffLaunch opencode $args; & (Get-Command 
 function global:claude { Invoke-TinydiffLaunch claude $args; & (Get-Command claude -CommandType Application | Select-Object -First 1) @args }
 function global:codex { Invoke-TinydiffLaunch codex $args; & (Get-Command codex -CommandType Application | Select-Object -First 1) @args }
 function global:gemini { Invoke-TinydiffLaunch gemini $args; & (Get-Command gemini -CommandType Application | Select-Object -First 1) @args }
+function global:qwen { Invoke-TinydiffLaunch qwen $args; & (Get-Command qwen -CommandType Application | Select-Object -First 1) @args }
 function global:copilot { Invoke-TinydiffLaunch copilot $args; & (Get-Command copilot -CommandType Application | Select-Object -First 1) @args }
 function global:cursor-agent { Invoke-TinydiffLaunch cursor $args; & (Get-Command cursor-agent -CommandType Application | Select-Object -First 1) @args }
 function global:droid { Invoke-TinydiffLaunch droid $args; & (Get-Command droid -CommandType Application | Select-Object -First 1) @args }
 function global:cline { Invoke-TinydiffLaunch cline $args; & (Get-Command cline -CommandType Application | Select-Object -First 1) @args }
 function global:aider { Invoke-TinydiffLaunch aider $args; & (Get-Command aider -CommandType Application | Select-Object -First 1) @args }
+function global:amp { Invoke-TinydiffLaunch amp $args; & (Get-Command amp -CommandType Application | Select-Object -First 1) @args }
+function global:goose { Invoke-TinydiffLaunch goose $args; & (Get-Command goose -CommandType Application | Select-Object -First 1) @args }
+function global:crush { Invoke-TinydiffLaunch crush $args; & (Get-Command crush -CommandType Application | Select-Object -First 1) @args }
+function global:kiro { Invoke-TinydiffLaunch kiro $args; & (Get-Command kiro -CommandType Application | Select-Object -First 1) @args }
 # <<< tinydiff shell hook <<<
 "#;
 
