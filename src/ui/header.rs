@@ -13,10 +13,11 @@ use crate::app::{App, Counts};
 use crate::git::Scope;
 use crate::theme::Theme;
 
-const SCOPE_LABELS: [(Scope, &str); 3] = [
-    (Scope::Unreviewed, "Unreviewed"),
-    (Scope::All, "All"),
-    (Scope::LastCommit, "Commit"),
+const SCOPE_LABELS: [(Scope, &str, &str, &str); 4] = [
+    (Scope::Turn, "Turn", "Turn", "T"),
+    (Scope::Unreviewed, "Unreviewed", "Unrev", "Unrev"),
+    (Scope::All, "All", "All", "All"),
+    (Scope::LastCommit, "Commit", "Commit", "Cmt"),
 ];
 
 pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -66,22 +67,46 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
 
     lines.push(padded(&theme, title, right, width, theme.bg, false));
 
-    // --- row 2: understated scope switcher `Unreviewed · All · Commit`. ---
-    lines.push(scope_line(app, &theme, width));
+    // --- row 2: understated scope switcher `Turn · Unreviewed · All · Commit`. ---
+    if area.height >= 2 {
+        lines.push(scope_line(app, &theme, width, area));
+    } else {
+        app.scope_boxes.clear();
+    }
 
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-fn scope_line(app: &App, theme: &Theme, width: u16) -> Line<'static> {
-    let inner = inner_width(width);
+fn build_scope_spans(
+    app: &App,
+    theme: &Theme,
+    padded: bool,
+    tier: usize,
+) -> (Vec<Span<'static>>, usize, Vec<(usize, usize, Scope)>) {
     let mut spans = Vec::new();
-    for (index, (scope, label)) in SCOPE_LABELS.iter().enumerate() {
+    let mut boxes = Vec::new();
+    let mut total = 0usize;
+    for (index, (scope, full, compact, tiny)) in SCOPE_LABELS.iter().enumerate() {
         let active = app.scope == *scope;
         if index > 0 {
             spans.push(Span::styled(" · ", Style::default().fg(theme.text_muted)));
+            total += 3;
         }
+        let label = match tier {
+            0 => *full,
+            1 => *compact,
+            _ => *tiny,
+        };
+        let text = if padded {
+            format!(" {label} ")
+        } else {
+            label.to_string()
+        };
+        let start = total;
+        total += text.chars().count();
+        boxes.push((start, total, *scope));
         spans.push(Span::styled(
-            format!(" {label} "),
+            text,
             if active {
                 let style = Style::default().fg(theme.text).bg(theme.bg_panel);
                 if theme.bg_panel == Color::Reset && theme.accent != Color::Reset {
@@ -94,6 +119,35 @@ fn scope_line(app: &App, theme: &Theme, width: u16) -> Line<'static> {
             },
         ));
     }
+    (spans, total, boxes)
+}
+
+fn scope_line(app: &mut App, theme: &Theme, width: u16, area: Rect) -> Line<'static> {
+    let inner = inner_width(width);
+    let candidates = [(true, 0), (false, 0), (false, 1), (false, 2)];
+    let mut chosen = None;
+    for &(padded, tier) in &candidates {
+        let built = build_scope_spans(app, theme, padded, tier);
+        if built.1 <= inner {
+            chosen = Some(built);
+            break;
+        }
+    }
+    let (spans, _, boxes) = chosen.unwrap_or_else(|| build_scope_spans(app, theme, false, 2));
+    app.scope_boxes = boxes
+        .into_iter()
+        .filter(|(_, end, _)| *end <= inner)
+        .map(|(left, right, scope)| {
+            (
+                area.x.saturating_add(2).saturating_add(left as u16),
+                area.x.saturating_add(2).saturating_add(right as u16),
+                area.y.saturating_add(1),
+                scope,
+            )
+        })
+        .collect();
+
+    let mut spans = spans;
     // Auto-committed pill: quiet sha on the active `Commit` scope.
     if app.scope == Scope::LastCommit {
         if let Some(sha) = &app.committed {

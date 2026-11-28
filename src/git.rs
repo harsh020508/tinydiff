@@ -38,7 +38,12 @@ pub enum Scope {
 
 impl Scope {
     /// Scopes in the order `Tab` cycles them.
-    pub const CYCLE: [Scope; 3] = [Scope::Unreviewed, Scope::All, Scope::LastCommit];
+    pub const CYCLE: [Scope; 4] = [
+        Scope::Turn,
+        Scope::Unreviewed,
+        Scope::All,
+        Scope::LastCommit,
+    ];
 
     /// Human label rendered in the header pill.
     pub const fn label(self) -> &'static str {
@@ -53,10 +58,10 @@ impl Scope {
     /// The scope `Tab` advances to.
     pub const fn next_scope(self) -> Scope {
         match self {
+            Scope::Turn => Scope::Unreviewed,
             Scope::Unreviewed => Scope::All,
             Scope::All => Scope::LastCommit,
-            Scope::LastCommit => Scope::Unreviewed,
-            Scope::Turn => Scope::Unreviewed,
+            Scope::LastCommit => Scope::Turn,
         }
     }
 }

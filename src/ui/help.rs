@@ -1,0 +1,182 @@
+//! Compact in-app key guide.
+//!
+//! Toggled with `?` or the footer `?` hit target. The copy is deliberately
+//! fixed: five short groups, nothing else. Narrow rails wrap whole words
+//! instead of clipping them.
+
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::Frame;
+
+use crate::app::App;
+
+/// The five help groups, in display order.
+pub const GROUPS: [&str; 5] = [
+    "Navigate & Click",
+    "Review: a accept · x revert · u undo",
+    "Turn & Checkpoints: Tab · s · R",
+    "Feedback: m note · S send",
+    "Layout: [ ] · w · z · q",
+];
+
+/// Wrap one group at word boundaries. Words longer than `width` are split by
+/// character only at sizes far below the supported rail width.
+pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    if width == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        let word_width = word.chars().count();
+        if word_width > width {
+            if !current.is_empty() {
+                out.push(std::mem::take(&mut current));
+            }
+            let chars: Vec<char> = word.chars().collect();
+            for chunk in chars.chunks(width) {
+                out.push(chunk.iter().collect());
+            }
+            continue;
+        }
+        let candidate = if current.is_empty() {
+            word.to_string()
+        } else {
+            format!("{current} {word}")
+        };
+        if candidate.chars().count() <= width {
+            current = candidate;
+        } else {
+            out.push(std::mem::take(&mut current));
+            current = word.to_string();
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+/// All help lines wrapped to `width` content columns.
+pub fn wrapped_lines(width: usize) -> Vec<String> {
+    GROUPS.iter().flat_map(|group| wrap_text(group, width)).collect()
+}
+
+/// Draw the centered overlay over the rail. The caller has already confirmed
+/// the overlay is open.
+pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let theme = app.theme;
+    let natural_width = GROUPS
+        .iter()
+        .map(|group| group.chars().count())
+        .max()
+        .unwrap_or(0)
+        .saturating_add(4) // two borders + one pad on each side
+        .min(usize::from(area.width));
+    let box_width = natural_width as u16;
+    let content_width = natural_width.saturating_sub(4);
+    let lines = wrapped_lines(content_width);
+    let natural_height = lines.len().saturating_add(2).min(usize::from(area.height));
+    let box_height = natural_height as u16;
+    if box_width == 0 || box_height == 0 {
+        return;
+    }
+    let rect = Rect {
+        x: area.x + (area.width - box_width) / 2,
+        y: area.y + (area.height - box_height) / 2,
+        width: box_width,
+        height: box_height,
+    };
+
+    let bg = if theme.bg_panel == ratatui::style::Color::Reset {
+        theme.bg
+    } else {
+        theme.bg_panel
+    };
+    let fill = (0..rect.height)
+        .map(|_| {
+            Line::from(Span::styled(
+                " ".repeat(rect.width as usize),
+                Style::default().bg(bg),
+            ))
+        })
+        .collect::<Vec<_>>();
+    frame.render_widget(Paragraph::new(fill), rect);
+
+    let border = if theme.border == ratatui::style::Color::Reset {
+        theme.accent
+    } else {
+        theme.border
+    };
+    frame.render_widget(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(border).bg(bg))
+            .style(Style::default().bg(bg)),
+        rect,
+    );
+
+    let mut rendered = Vec::with_capacity(lines.len());
+    for (group_index, group) in GROUPS.iter().enumerate() {
+        let wrapped = wrap_text(group, content_width);
+        let first = rendered.len();
+        for (offset, text) in wrapped.into_iter().enumerate() {
+            let style = if offset == 0 {
+                Style::default()
+                    .fg(theme.text)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.text_muted)
+            };
+            rendered.push(Line::from(Span::styled(text, style)));
+        }
+        if group_index + 1 < GROUPS.len() && rendered.len() == first {
+            rendered.push(Line::from(Span::raw("")));
+        }
+    }
+
+    let inner = Rect {
+        x: rect.x + 1,
+        y: rect.y + 1,
+        width: rect.width.saturating_sub(2),
+        height: rect.height.saturating_sub(2),
+    };
+    frame.render_widget(Paragraph::new(rendered), inner);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn groups_match_the_requested_copy_exactly() {
+        assert_eq!(
+            GROUPS,
+            [
+                "Navigate & Click",
+                "Review: a accept · x revert · u undo",
+                "Turn & Checkpoints: Tab · s · R",
+                "Feedback: m note · S send",
+                "Layout: [ ] · w · z · q",
+            ]
+        );
+    }
+
+    #[test]
+    fn wrapping_never_splits_a_word_at_supported_widths() {
+        for width in [22usize, 28, 32, 36, 80] {
+            let lines = wrapped_lines(width);
+            assert!(!lines.is_empty(), "width={width}");
+            for line in &lines {
+                assert!(line.chars().count() <= width, "width={width}: {line:?}");
+                assert!(!line.is_empty(), "width={width}");
+            }
+            assert_eq!(lines.join(" "), GROUPS.join(" "), "width={width}");
+        }
+    }
+}
