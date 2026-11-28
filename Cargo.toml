@@ -8,7 +8,7 @@ readme = "README.md"
 description = "Universal, auto-opening live diff rail for terminal AI coding agents"
 repository = "https://github.com/harsh020508/tinydiff"
 homepage = "https://github.com/harsh020508/tinydiff#readme"
-keywords = ["diff", "git", "tui", "terminal", "ai"]
+keywords = ["git", "diff", "tui", "ai-agents", "claude-code"]
 categories = ["command-line-utilities", "development-tools"]
 # Everything below ships through npm, GitHub Releases or the demo assets.
 exclude = [

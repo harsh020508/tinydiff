@@ -1,7 +1,7 @@
 {
   "name": "@tinydiff/cli",
   "version": "0.1.0",
-  "description": "The compact live diff rail from ChatGPT/T3 Code, native in any terminal",
+  "description": "Live git diff rail for CLI coding agents: review, commit and lock pushes from your terminal",
   "bin": {
     "tinydiff": "bin/tinydiff.js"
   },
@@ -31,7 +31,11 @@
     "ai",
     "coding-agent",
     "claude",
-    "codex"
+    "codex",
+    "gemini-cli",
+    "opencode",
+    "code-review",
+    "ai-agents"
   ],
   "license": "MIT",
   "repository": {
