@@ -30,10 +30,10 @@ fn temp_home(label: &str) -> PathBuf {
 }
 
 fn context(home: &Path) -> AdapterContext {
-    AdapterContext {
-        home: home.to_path_buf(),
-        binary: PathBuf::from("/opt/tinydiff/bin/tinydiff"),
-    }
+    AdapterContext::new(
+        home.to_path_buf(),
+        PathBuf::from("/opt/tinydiff/bin/tinydiff"),
+    )
 }
 
 struct JsonCase {
@@ -50,42 +50,42 @@ const JSON_CASES: [JsonCase; 6] = [
         file: ".claude/settings.json",
         event: "SessionStart",
         wrapped: true,
-        managed: 3,
+        managed: 4,
     },
     JsonCase {
         id: "codex",
         file: ".codex/hooks.json",
         event: "SessionStart",
         wrapped: true,
-        managed: 2,
+        managed: 3,
     },
     JsonCase {
         id: "gemini",
         file: ".gemini/settings.json",
         event: "SessionStart",
         wrapped: true,
-        managed: 2,
+        managed: 3,
     },
     JsonCase {
         id: "droid",
         file: ".factory/settings.json",
         event: "SessionStart",
         wrapped: true,
-        managed: 2,
+        managed: 3,
     },
     JsonCase {
         id: "copilot",
         file: ".copilot/hooks/tinydiff.json",
         event: "sessionStart",
         wrapped: false,
-        managed: 2,
+        managed: 3,
     },
     JsonCase {
         id: "cursor",
         file: ".cursor/hooks.json",
         event: "sessionStart",
         wrapped: false,
-        managed: 2,
+        managed: 3,
     },
 ];
 
@@ -387,8 +387,13 @@ fn every_adapter_signal_process_matches_its_stdout_contract() {
 
 fn make_repo(home: &Path, name: &str) -> PathBuf {
     let root = home.join(name);
-    fs::create_dir_all(root.join(".git")).expect("git dir");
     fs::create_dir_all(root.join("src")).expect("src");
+    let status = Command::new("git")
+        .args(["-c", "init.defaultBranch=main", "init", "-q"])
+        .current_dir(&root)
+        .status()
+        .expect("git init");
+    assert!(status.success(), "git init failed");
     root
 }
 
@@ -397,6 +402,7 @@ fn focus(repo: &Path, agent: &str, window_key: &str) -> Focus {
         repo_root: repo.to_string_lossy().into_owned(),
         agent: agent.to_string(),
         session_id: Some(format!("session-{agent}")),
+        turn_checkpoint: None,
         window_key: window_key.to_string(),
         updated_at: session::now_secs(),
     }
@@ -635,5 +641,274 @@ fn driver_runs_every_signal_contract_and_reports_configs() {
         .checks
         .iter()
         .any(|check| check.name == "terminal split"));
+    let _ = fs::remove_dir_all(home);
+}
+
+#[test]
+fn p1_preserves_key_order_indent_backup_and_jsonc_safety() {
+    let home = temp_home("p1-json");
+    let ctx = context(&home);
+    let claude = agents::by_id("claude").unwrap();
+    let settings = home.join(".claude/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+
+    // Unsorted keys + 4-space indent + no trailing newline.
+    let original = "{\n    \"zebra\": true,\n    \"alpha\": 1,\n    \"middle\": \"keep\"\n}";
+    fs::write(&settings, original).unwrap();
+
+    claude.install(&ctx).unwrap();
+    let after = fs::read_to_string(&settings).unwrap();
+    let z = after.find("\"zebra\"").unwrap();
+    let a = after.find("\"alpha\"").unwrap();
+    let m = after.find("\"middle\"").unwrap();
+    assert!(z < a && a < m, "key order lost:\n{after}");
+    assert!(
+        after.contains("    \"zebra\""),
+        "4-space indent lost:\n{after}"
+    );
+    assert!(!after.ends_with('\n'), "trailing newline preference lost");
+    let backup = home.join(".claude/settings.json.tinydiff.bak");
+    assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+
+    // JSONC comments parse cleanly in `read_json_object` (for doctor) and are not
+    // silently stripped on write.
+    let gemini_path = home.join(".gemini/settings.json");
+    fs::create_dir_all(gemini_path.parent().unwrap()).unwrap();
+    fs::write(
+        &gemini_path,
+        "{\n  // keep my comment\n  \"ui\": { \"theme\": \"nord\" },\n}\n",
+    )
+    .unwrap();
+    assert!(agents::read_json_object(&gemini_path).is_ok());
+    let gemini = agents::by_id("gemini").unwrap();
+    assert!(gemini.install(&ctx).is_err());
+
+    let _ = fs::remove_dir_all(home);
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1: turn-start signal hooks for Claude, Gemini, OpenCode.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn claude_user_prompt_submit_emits_turn_start() {
+    let home = temp_home("claude-turn");
+    let repo = make_repo(&home, "repo");
+
+    let ctx = context(&home);
+    let adapter = agents::by_id("claude").expect("claude");
+    adapter.install(&ctx).expect("install claude");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_tinydiff"))
+        .args(["signal", "--agent", "claude", "--event", "turn-start"])
+        .current_dir(&repo)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("TINYDIFF_AUTO", "1")
+        .output()
+        .expect("run signal turn-start");
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "claude turn-start must exit 0"
+    );
+    assert_eq!(output.stdout, b"", "claude stdout must be empty");
+
+    let cp = tinydiff::checkpoint::latest_checkpoint(&repo)
+        .expect("list checkpoints")
+        .expect("checkpoint exists");
+    assert_eq!(cp.label, "claude", "label must be the agent name");
+
+    let _ = fs::remove_dir_all(home);
+}
+
+#[test]
+fn gemini_before_agent_emits_strict_json_stdout() {
+    let home = temp_home("gemini-turn");
+    let repo = make_repo(&home, "repo");
+
+    let ctx = context(&home);
+    let adapter = agents::by_id("gemini").expect("gemini");
+    adapter.install(&ctx).expect("install gemini");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_tinydiff"))
+        .args(["signal", "--agent", "gemini", "--event", "turn-start"])
+        .current_dir(&repo)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("TINYDIFF_AUTO", "1")
+        .output()
+        .expect("run signal turn-start");
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "gemini turn-start must exit 0"
+    );
+    assert_eq!(output.stdout.len(), 3, "gemini stdout must be 3 bytes");
+    assert_eq!(
+        output.stdout,
+        b"{}
+",
+        "gemini stdout mismatch"
+    );
+    let stdout_str = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        stdout_str.lines().count(),
+        1,
+        "gemini stdout must be exactly one line"
+    );
+
+    let _ = fs::remove_dir_all(home);
+}
+
+#[test]
+fn opencode_plugin_debounces_turn_start() {
+    let home = temp_home("opencode-turn");
+    let ctx = context(&home);
+    let adapter = agents::by_id("opencode").expect("opencode");
+    let path = home.join(".config/opencode/plugins/tinydiff.js");
+
+    adapter.install(&ctx).expect("install opencode");
+    let text = fs::read_to_string(&path).expect("plugin");
+
+    assert!(
+        text.contains("activeTurns"),
+        "plugin must track active turns"
+    );
+    assert!(
+        text.contains("lastTurnAt"),
+        "plugin must track last turn time"
+    );
+    assert!(
+        text.contains("TURN_DEBOUNCE_MS"),
+        "plugin must define debounce window"
+    );
+    assert!(
+        text.contains("emitTurnStart"),
+        "plugin must have emitTurnStart"
+    );
+    assert!(
+        text.contains("session.status"),
+        "plugin must listen to session.status"
+    );
+    assert!(
+        text.contains("statusType === \"busy\""),
+        "plugin must emit on busy"
+    );
+    assert!(
+        text.contains("statusType === \"idle\""),
+        "plugin must clear on idle"
+    );
+    assert!(
+        text.contains("message.updated"),
+        "plugin must listen to message.updated"
+    );
+    assert!(
+        text.contains("role === \"user\""),
+        "plugin must filter user messages"
+    );
+
+    let _ = fs::remove_dir_all(home);
+}
+
+#[test]
+fn turn_start_signal_captures_checkpoint_in_focus() {
+    let home = temp_home("turn-focus");
+    let repo = make_repo(&home, "repo");
+
+    let session = tinydiff::session::Session::new(
+        tinydiff::session::SessionPaths::from_env(&tinydiff::session::EnvSnapshot::from_pairs(&[
+            ("HOME", &home.to_string_lossy()),
+        ])),
+        "default",
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_tinydiff"))
+        .args(["signal", "--agent", "claude", "--event", "launch"])
+        .current_dir(&repo)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("TINYDIFF_AUTO", "1")
+        .output()
+        .expect("run signal launch");
+
+    assert_eq!(output.status.code(), Some(0));
+
+    let focus = tinydiff::session::read_focus(&session).expect("focus written");
+    assert!(
+        focus.turn_checkpoint.is_some(),
+        "focus must have turn_checkpoint"
+    );
+    assert!(!focus.turn_checkpoint.as_deref().unwrap().is_empty());
+
+    let cp = tinydiff::checkpoint::latest_checkpoint(&repo)
+        .expect("list checkpoints")
+        .expect("checkpoint exists");
+    assert_eq!(focus.turn_checkpoint.as_deref().unwrap(), cp.oid);
+
+    let _ = fs::remove_dir_all(home);
+}
+
+#[test]
+fn p1_relocation_env_vars_and_exact_token_matching() {
+    let home = temp_home("p1-reloc");
+    let custom_claude = home.join("custom-claude");
+    let custom_codex = home.join("custom-codex");
+    let custom_gemini = home.join("custom-gemini");
+    let custom_xdg = home.join("custom-xdg");
+    let env = EnvSnapshot::from_pairs(&[
+        ("HOME", home.to_str().unwrap()),
+        ("CLAUDE_CONFIG_DIR", custom_claude.to_str().unwrap()),
+        ("CODEX_HOME", custom_codex.to_str().unwrap()),
+        ("GEMINI_CLI_HOME", custom_gemini.to_str().unwrap()),
+        ("XDG_CONFIG_HOME", custom_xdg.to_str().unwrap()),
+    ]);
+    let mut ctx = AdapterContext::from_env(&env);
+    ctx.binary = PathBuf::from("/opt/tinydiff/bin/tinydiff");
+
+    let batch = agents::run_setup(
+        &ctx,
+        &[
+            "claude".into(),
+            "codex".into(),
+            "gemini".into(),
+            "opencode".into(),
+        ],
+        false,
+    )
+    .unwrap();
+    assert!(batch.errors.is_empty(), "{:?}", batch.errors);
+    assert!(custom_claude.join("settings.json").is_file());
+    assert!(custom_codex.join("hooks.json").is_file());
+    assert!(custom_gemini.join(".gemini/settings.json").is_file());
+    assert!(custom_xdg.join("opencode/plugins/tinydiff.js").is_file());
+
+    // Exact token match: `claude` must not match `--agent claude-code`.
+    assert!(agents::is_managed_command(
+        "\"C:\\Program Files\\tinydiff.exe\" signal --agent claude --event start",
+        "claude"
+    ));
+    assert!(!agents::is_managed_command(
+        "tinydiff signal --agent claude-code --event start",
+        "claude"
+    ));
+
+    // P2: iTerm2 / Ghostty / VS Code detection + Qwen adapter.
+    assert_eq!(
+        launcher::detect(&EnvSnapshot::from_pairs(&[("TERM_PROGRAM", "iTerm.app")])),
+        TerminalKind::ITerm2
+    );
+    assert_eq!(
+        launcher::detect(&EnvSnapshot::from_pairs(&[("TERM_PROGRAM", "vscode")])),
+        TerminalKind::VsCode
+    );
+    assert_eq!(
+        launcher::detect(&EnvSnapshot::from_pairs(&[("TERM_PROGRAM", "ghostty")])),
+        TerminalKind::Ghostty
+    );
+    assert!(agents::by_id("qwen").is_some());
+
     let _ = fs::remove_dir_all(home);
 }

@@ -3,7 +3,7 @@
 //! Quiet by design — no version tag, no loud `[LIVE]`, no inverted boxes.
 
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
@@ -13,7 +13,8 @@ use crate::app::{App, Counts};
 use crate::git::Scope;
 use crate::theme::Theme;
 
-const SCOPE_LABELS: [(Scope, &str); 3] = [
+const SCOPE_LABELS: [(Scope, &str); 4] = [
+    (Scope::Turn, "Turn"),
     (Scope::Unreviewed, "Unreviewed"),
     (Scope::All, "All"),
     (Scope::LastCommit, "Commit"),
@@ -83,7 +84,12 @@ fn scope_line(app: &App, theme: &Theme, width: u16) -> Line<'static> {
         spans.push(Span::styled(
             format!(" {label} "),
             if active {
-                Style::default().fg(theme.text).bg(theme.bg_panel)
+                let style = Style::default().fg(theme.text).bg(theme.bg_panel);
+                if theme.bg_panel == Color::Reset && theme.accent != Color::Reset {
+                    style.add_modifier(Modifier::REVERSED)
+                } else {
+                    style
+                }
             } else {
                 Style::default().fg(theme.text_muted)
             },
