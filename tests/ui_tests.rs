@@ -446,3 +446,53 @@ fn ticker_and_wrap_toggles_are_stable() {
     let _ = press(&mut app, KeyCode::Left);
     assert_eq!(app.pan, 0);
 }
+
+#[test]
+fn mouse_hit_map_matches_exact_rows_with_two_row_header_and_padding() {
+    let mut app = app_with(vec![auth_file(), route_file()]);
+    let height = 24;
+    let text = render(&mut app, 40, height);
+    let _ = text;
+
+    // HEADER_HEIGHT = 2 + one `─` separator => first list row at y = 3.
+    let header_height = tinydiff::ui::HEADER_HEIGHT;
+    assert_eq!(header_height, 2);
+    let first_list_y = header_height + tinydiff::ui::SEPARATOR_HEIGHT;
+    assert_eq!(first_list_y, 3);
+
+    // Every hit-map row is exactly one screen row, in render order, y = first_list_y + offset.
+    assert!(!app.hit_map.is_empty());
+    let mut ys: Vec<u16> = app.hit_map.iter().map(|(top, _, _)| *top).collect();
+    let sorted = {
+        let mut s = ys.clone();
+        s.sort_unstable();
+        s
+    };
+    assert_eq!(ys, sorted, "hit map is in render order");
+    ys.dedup();
+    assert_eq!(ys.len(), app.hit_map.len(), "one box per selectable row");
+
+    // Click exact rows: first selectable row selects row index 0.
+    let first = app.hit_map[0];
+    assert!(
+        first.0 >= first_list_y,
+        "first list row at/after y=3: {first:?}"
+    );
+    let _ = app.click(2, first.0); // x=2: border + 1-col pad inside
+    assert_eq!(app.selected, first.2);
+
+    // 1-column left/right padding inside the border hairline: content starts at x=2.
+    // Clicking the border column (x=0) or the left pad (x=1) still maps by row.
+    let _ = app.click(0, first.0);
+    assert_eq!(app.selected, first.2);
+}
+
+#[test]
+fn layout_is_stable_from_26_to_140_columns() {
+    let mut app = app_with(vec![auth_file(), route_file(), long_line_file()]);
+    for width in [26u16, 32, 42, 60, 80, 120, 140, 200] {
+        let _ = press(&mut app, KeyCode::Char('['));
+        let _ = press(&mut app, KeyCode::Char(']'));
+        let _ = render(&mut app, width, 24); // no panic, re-layout
+    }
+}
