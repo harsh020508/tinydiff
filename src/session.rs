@@ -52,8 +52,13 @@ impl EnvSnapshot {
             .map(PathBuf::from)
     }
 
-    /// Runtime root: `$XDG_RUNTIME_DIR/tinydiff` on Linux, `~/.tinydiff` else.
+    /// Runtime root: `$TINYDIFF_DIR`, else `$XDG_RUNTIME_DIR/tinydiff` on
+    /// Linux, else `~/.tinydiff`.
     pub fn runtime_base(&self) -> PathBuf {
+        // Explicit override always wins (and propagates to spawned children).
+        if let Some(dir) = self.get("TINYDIFF_DIR").filter(|value| !value.is_empty()) {
+            return PathBuf::from(dir);
+        }
         #[cfg(target_os = "linux")]
         if let Some(runtime) = self.get("XDG_RUNTIME_DIR") {
             if !runtime.is_empty() {
@@ -329,8 +334,15 @@ pub fn clear_dismissal(session: &Session) -> io::Result<()> {
 }
 
 /// Real OS liveness check for a recorded rail PID.
+///
+/// `0` and PIDs outside POSIX `pid_t` range (e.g. `u32::MAX`, which would cast
+/// to `-1` and signal *all* processes) are never alive. On Unix, `kill(pid, 0)`
+/// returns `0` for an alive process, `-1/EPERM` for an alive process we cannot
+/// signal, and `-1/ESRCH` only when no such process exists — matching
+/// `kill -0` semantics across macOS and Linux.
 pub fn pid_alive(pid: u32) -> bool {
-    if pid == 0 {
+    // Never treat PID 0 or an out-of-range value as a live process.
+    if pid == 0 || pid > i32::MAX as u32 {
         return false;
     }
     #[cfg(windows)]
@@ -348,13 +360,14 @@ pub fn pid_alive(pid: u32) -> bool {
         unsafe { CloseHandle(handle) };
         status == WAIT_TIMEOUT
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
-        Path::new("/proc").join(pid.to_string()).exists()
-    }
-    #[cfg(all(unix, not(target_os = "linux")))]
-    {
-        unsafe { libc::kill(pid as i32, 0) == 0 }
+        let result = unsafe { libc::kill(pid as i32, 0) };
+        if result == 0 {
+            return true; // process exists and we can signal it
+        }
+        // `EPERM`: process exists but we lack permission; `ESRCH`: no process.
+        std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
 }
 
