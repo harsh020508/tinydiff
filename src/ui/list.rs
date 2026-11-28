@@ -11,9 +11,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
+use super::help::wrap_text;
 use super::{clip, divider, inner_width, PAD_X};
 use crate::app::{App, DisplayRow, Row};
-use crate::git::{DiffLine, Hunk, LineKind};
+use crate::git::{DiffLine, Hunk, LineKind, Scope};
 use crate::highlight::{self, TokenKind};
 use crate::theme::Theme;
 
@@ -28,6 +29,12 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     let end = (start + area.height as usize).min(app.display.len());
     let selected = app.selected_row();
     let theme = app.theme;
+
+    if app.files.is_empty() {
+        app.hit_map.clear();
+        frame.render_widget(Paragraph::new(empty_state(app, &theme, inner)), area);
+        return;
+    }
 
     let mut lines = Vec::with_capacity(end - start);
     let mut hit_map = Vec::with_capacity(end - start);
@@ -48,6 +55,34 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     app.hit_map = hit_map;
 
     frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// Quiet guidance when there is nothing to show in the current scope.
+fn empty_state(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
+    let texts: Vec<String> = if app.scope == Scope::Turn {
+        vec![
+            "No turn checkpoint yet".to_string(),
+            "Send a prompt in your agent or press s to snapshot".to_string(),
+        ]
+    } else {
+        vec![
+            "Clean working tree".to_string(),
+            format!("Watching {} for edits...", app.repo_label()),
+            "Press ? for keys · Tab to switch scope".to_string(),
+        ]
+    };
+    let mut lines = Vec::new();
+    for (index, text) in texts.iter().enumerate() {
+        for (offset, wrapped) in wrap_text(text, width).into_iter().enumerate() {
+            let style = if offset == 0 && index == 0 {
+                Style::default().fg(theme.text).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.text_muted)
+            };
+            lines.push(Line::from(Span::styled(wrapped, style)));
+        }
+    }
+    lines
 }
 
 fn render_row(

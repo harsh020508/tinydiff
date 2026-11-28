@@ -448,7 +448,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     app.help_box = if inner >= help_width {
         let left = area
             .x
-            .saturating_add(1 + PAD_X as u16)
+            .saturating_add(1 + PAD_X)
             .saturating_add((inner - help_width) as u16);
         Some((left, left.saturating_add(help_width as u16), area.y))
     } else {
