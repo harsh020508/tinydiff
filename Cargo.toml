@@ -2,7 +2,7 @@
 name = "tinydiff"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "MIT"
 readme = "README.md"
 description = "Universal, auto-opening live diff rail for terminal AI coding agents"

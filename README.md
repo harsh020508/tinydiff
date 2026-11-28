@@ -5,7 +5,7 @@
 **A slim, always-on terminal git diff rail that opens automatically beside your CLI coding agent.**
 
 [![CI](https://github.com/harsh020508/tinydiff/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/harsh020508/tinydiff/actions/workflows/ci.yml)
-![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-dea584?logo=rust&style=flat-square)
+![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-dea584?logo=rust&style=flat-square)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-4b5563?style=flat-square)
 ![Binary size](https://img.shields.io/badge/binary-~1.7_MB-3b7a57?style=flat-square)
 [![License](https://img.shields.io/badge/license-MIT-3b7a57?style=flat-square)](LICENSE)

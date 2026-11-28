@@ -36,11 +36,11 @@ jobs:
         run: node --test npm/tinydiff/test/launcher.test.js
 
   msrv:
-    name: msrv (1.85)
+    name: msrv (1.88)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@1.85.0
+      - uses: dtolnay/rust-toolchain@1.88.0
       - uses: Swatinem/rust-cache@v2
       - name: Check MSRV
         run: cargo check --all-targets
