@@ -528,7 +528,8 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     app.push_box = None;
     let theme = app.theme;
     let inner = inner_width(area.width);
-    let help_width = HELP_HINT.chars().count();
+    let help_hint = if inner >= 72 { " ? help" } else { HELP_HINT };
+    let help_width = help_hint.chars().count();
     let hints_width = inner.saturating_sub(help_width);
     let key_style = Style::default().fg(theme.text);
     let label_style = Style::default().fg(theme.text_muted);
@@ -708,7 +709,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
         spans.push(Span::raw(" ".repeat(gap)));
     }
     spans.push(Span::styled(
-        HELP_HINT,
+        help_hint,
         if app.help_open {
             Style::default().fg(theme.accent)
         } else {
