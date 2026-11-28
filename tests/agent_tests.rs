@@ -818,9 +818,13 @@ fn turn_start_signal_captures_checkpoint_in_focus() {
     let home = temp_home("turn-focus");
     let repo = make_repo(&home, "repo");
 
+    let runtime = home.join(".tinydiff");
+    let runtime_text = runtime.to_string_lossy().into_owned();
+    let home_text = home.to_string_lossy().into_owned();
     let session = tinydiff::session::Session::new(
         tinydiff::session::SessionPaths::from_env(&tinydiff::session::EnvSnapshot::from_pairs(&[
-            ("HOME", &home.to_string_lossy()),
+            ("HOME", &home_text),
+            ("TINYDIFF_DIR", &runtime_text),
         ])),
         "default",
     );
@@ -830,6 +834,7 @@ fn turn_start_signal_captures_checkpoint_in_focus() {
         .current_dir(&repo)
         .env("HOME", &home)
         .env("USERPROFILE", &home)
+        .env("TINYDIFF_DIR", &runtime)
         .env("TINYDIFF_AUTO", "1")
         .output()
         .expect("run signal launch");

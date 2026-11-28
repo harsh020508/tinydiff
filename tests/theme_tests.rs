@@ -412,10 +412,19 @@ fn live_reload_fires_on_atomic_temp_file_rename() {
 fn theme_watch_ignores_unrelated_file_noise() {
     let dir = temp("noise");
     let target = dir.join("settings.json");
-    write(&target, r##"{ "theme": "nord" }"##);
     let (events, rx) = channel::<Event>();
-    let _handle = watcher::spawn_theme_watch_targets(vec![dir.clone()], vec![target], events);
+    let _handle =
+        watcher::spawn_theme_watch_targets(vec![dir.clone()], vec![target.clone()], events);
     std::thread::sleep(Duration::from_millis(150));
+
+    // macOS FSEvents can replay writes made just before the watch attached.
+    // Prime the watcher once and drain that event before writing unrelated files.
+    write(&target, r##"{ "theme": "nord" }"##);
+    assert!(
+        wait_theme_changed(&rx, Duration::from_secs(2)),
+        "watcher must report the targeted write"
+    );
+    while rx.try_recv().is_ok() {}
 
     let noise = dir.join("unrelated.log");
     for i in 0..200 {
