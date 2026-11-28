@@ -147,6 +147,10 @@ fn non_fast_forward_push_is_friendly_and_never_forces() {
             "clone",
         ],
     );
+    support::git_ok(&clone, &["config", "user.name", "Tinydiff Test"]);
+    support::git_ok(&clone, &["config", "user.email", "test@example.test"]);
+    support::git_ok(&clone, &["config", "commit.gpgsign", "false"]);
+    support::git_ok(&clone, &["config", "core.autocrlf", "false"]);
 
     support::write(&clone, "other.txt", "other\n");
     support::commit_all(&clone, "Other change");
