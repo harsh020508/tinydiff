@@ -1,157 +1,139 @@
+<div align="center">
+
 # tinydiff
 
-A slim, always-on terminal git diff rail that opens alongside CLI coding agents.
+**A slim, always-on terminal git diff rail that opens automatically beside your CLI coding agent.**
 
 [![CI](https://github.com/harsh020508/tinydiff/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/harsh020508/tinydiff/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/harsh020508/tinydiff?display_name=tag&sort=semver)](https://github.com/harsh020508/tinydiff/releases/latest)
-![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-dea584?logo=rust&logoColor=white)
-![License](https://img.shields.io/badge/license-MIT-3b7a57)
+![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-dea584?logo=rust&style=flat-square)
+![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-4b5563?style=flat-square)
+![Binary size](https://img.shields.io/badge/binary-~2.2_MB-3b7a57?style=flat-square)
+[![License](https://img.shields.io/badge/license-MIT-3b7a57?style=flat-square)](LICENSE)
 
-<!-- TODO: Record the demo with `vhs assets/demo.tape`, save it as assets/demo.mp4, then replace the image below with the video. -->
-![tinydiff side-by-side preview](assets/hero-preview.svg)
+<!-- Record the demo with `vhs assets/demo.tape`, save it as assets/demo.gif, then swap the hero <img> below for the GIF. -->
+<img src="assets/hero-preview.svg" alt="opencode editing src/auth.ts on the left, with the tinydiff live diff rail on the right showing word-level changes and accept/revert hints" width="100%">
 
-## Why
+</div>
 
-CLI coding agents edit files fast. Reviewing those edits usually means leaving the terminal, trusting the agent's summary, or reconstructing changes from raw `git diff`. A few real workflow problems that come up repeatedly:
+## Why I built this
 
-- Reviewing agent diffs in a terminal split without leaving the CLI. [r/ClaudeAI — terminal diff review discussion](https://www.reddit.com/r/ClaudeAI/comments/1w1atmj/anyone_using_claude_code_in_the_terminal_how_do/) and [r/ClaudeAI — interpreting Claude Code diffs](https://www.reddit.com/r/ClaudeAI/comments/1krf5a5/interpreting_claude_code_diffs/).
-- Keeping push and commit authority with the user, not the agent. [r/ClaudeCode — agent pushed to git despite instructions](https://www.reddit.com/r/ClaudeCode/comments/1x5pm53/my_agent_pushed_to_git_after_i_told_it_not_to/) and [r/ClaudeCode — why push deny rules can be bypassed](https://www.reddit.com/r/ClaudeCode/comments/1x5tbps/your_deny_rule_for_git_push_doesnt_stop_git_c/).
-- Catching unignored `.env` files before staging or committing. [r/ClaudeAI — agent wanting to commit `.env` file](https://www.reddit.com/r/ClaudeAI/comments/1ps32uj/just_claude_casually_wanting_to_commit_the_env/).
-- Switching branches or doing small commit/push steps without dropping into raw Git commands while the agent is still in the terminal. [r/ClaudeCode — worktree/branch cleanup & state safety](https://www.reddit.com/r/ClaudeCode/comments/1xmvmyk/the_scary_part_of_parallel_agents_in_worktrees_is/).
+Built as a simple answer to [this r/vibecoding thread](https://www.reddit.com/r/vibecoding/comments/1m53rnz/diff_tool_for_claude_code/) asking for a clean way to see live inline diffs while using terminal coding agents—without switching back to a heavy IDE or learning Vim.
 
-tinydiff is a small Rust TUI for that loop: it watches the repository, renders a narrow diff rail, and keeps review, stage, commit, push lock, and branch actions close to the agent session.
+CLI agents edit faster than you can track, and running `git diff` after every tool call breaks flow. `tinydiff` opens beside your agent, follows you across projects and sessions, matches the agent's live theme, and lets you accept (`a`) or revert (`x`) a single hunk in one keypress—with full mouse selection and scrolling when you want it.
 
-## Install
+## Quickstart
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/harsh020508/tinydiff/main/scripts/install.sh | sh
+Requires [Rust 1.85+](https://rustup.rs). Install the binary, then run `setup` to wire it into the agents it detects:
+
+```sh
+cargo install --git https://github.com/harsh020508/tinydiff --locked
+tinydiff setup
 ```
 
-```powershell
-irm https://raw.githubusercontent.com/harsh020508/tinydiff/main/scripts/install.ps1 | iex
+`cd` into any repository and launch `claude`, `opencode`, `codex`, `gemini`, `qwen`, `cursor-agent`, `droid`, or `cline`—or wrap **any** CLI agent with zero hook setup via `tinydiff run -- <agent>`:
+
+```sh
+tinydiff run -- aider
 ```
 
-```bash
-brew install harsh020508/tap/tinydiff
-```
+In Windows Terminal, tmux, WezTerm, Zellij, Kitty, or iTerm2, the rail opens in a right-hand split and stays live.
 
-```bash
-npm install -g @tinydiff/cli
-```
+Run `tinydiff` (or `tinydiff --follow` to track the repository your agent is editing) whenever you want to open it manually, `tinydiff --theme terminal` to inherit your terminal's real background via OSC 11, or `tinydiff theme --explain` to inspect the active palette and watched files.
 
-```bash
-cargo install tinydiff
-```
+Prebuilt binaries for macOS, Linux, and Windows ship with the first tagged release; until then, building from source is the supported path.
 
-Run it next to an agent:
+## Automatic live theme sync
 
-```bash
-tinydiff run -- claude
-tinydiff run -- opencode
-tinydiff run -- codex
-tinydiff run -- gemini
-```
+<img src="assets/themes-showcase.svg" alt="Claude Code with tinydiff alongside in twelve themes, including GitHub Dark, a white GitHub Light theme, Catppuccin Mocha and Latte, Nord, Dracula, Tokyo Night, Gruvbox, Solarized and Everforest" width="100%">
 
-Useful commands:
+No theme key, no setup. `tinydiff` reads the paired agent's live config and hot-reloads the rail when you switch `/theme` inside OpenCode, Claude Code, Codex, Gemini CLI, Qwen Code, Copilot, Cursor, Droid, Cline, or Aider. Shared presets resolve too—Everforest, Nord, Catppuccin, Gruvbox, Tokyo Night, Dracula, Rosé Pine, Solarized, Monokai, GitHub Dark—and `NO_COLOR` or explicit `system`/`ansi` is honored. Custom agents can also be registered in `~/.config/tinydiff/agents.toml`. (Note: if `~/.claude/themes/` did not exist when Claude Code started, Claude itself requires a restart to discover new theme files.)
 
-```bash
-tinydiff open              # open the rail in the current repository
-tinydiff doctor            # check hooks, terminal split support, and signal path
-tinydiff uninstall         # remove installed hook integrations
-```
+## Why `tinydiff`?
 
-`tinydiff run -- <agent>` sends a launch signal and then runs the agent. In terminals with split APIs (Windows Terminal, tmux, WezTerm, Zellij, Kitty, iTerm2), tinydiff can open the rail automatically. In a plain shell without split support, run `tinydiff --follow` in a second pane, or start from Windows Terminal with `wt -d . powershell -NoExit -Command "tinydiff run -- opencode.cmd"`.
+| | **tinydiff** | `git diff` | lazygit | IDE diff panel |
+| --- | --- | --- | --- | --- |
+| Always-on live updates | Filesystem watcher + idle refresh | Re-run after every edit | Periodic refresh in a TUI | While the IDE has focus |
+| Auto-opens beside CLI agents | 9 agent hooks + universal shell + `run` wrapper | No | No | No |
+| Follows sessions & projects | `--follow`, MRU repo tabs | No | No | Per IDE window |
+| Mouse + single-hunk accept/revert/undo | Click/scroll + `a` / `x` / `u` | No | Hunk staging, keyboard-first | Mostly whole-file |
+| Auto-matches agent theme | Live reload from agent config | No | Configurable | IDE theme only |
+| Footprint | ~2.2 MB, no `libgit2` / `syntect` | Git itself | Separate Go binary | Full IDE install |
 
-## Everyday flow
+## Works out of the box with
 
-```text
-A / a      stage all or accept the selected hunk
-g          commit staged files; Tab accepts the local suggestion
-Enter      confirm commit message
-P          push after an explicit [y/N] prompt
-y          confirm push
-L          toggle Push Lock
-b          switch local branches
-R / u      undo turn / undo last hunk action
-```
+**Agents**
 
-The footer shows the next useful action when there is staged work (`N staged · g commit`) or commits ahead (`↑N · P push`). The `?` overlay contains the same key map at every supported width.
+| Agent | Integration | Lifecycle |
+| --- | --- | --- |
+| OpenCode | `~/.config/opencode/plugins/tinydiff.js` | `session.created`, `file.edited`, `session.deleted` |
+| Claude Code | `~/.claude/settings.json` | `SessionStart`, `CwdChanged`, `SessionEnd` |
+| OpenAI Codex CLI | `~/.codex/hooks.json` | `SessionStart`, `SessionEnd` (approve once in `/hooks`) |
+| Gemini CLI | `~/.gemini/settings.json` | `SessionStart`, `SessionEnd` |
+| Qwen Code | `~/.qwen/settings.json` | `SessionStart`, `SessionEnd` |
+| GitHub Copilot CLI | `~/.copilot/hooks/tinydiff.json` | `sessionStart`, `sessionEnd` |
+| Cursor Agent CLI | `~/.cursor/hooks.json` | `sessionStart`, `sessionEnd` |
+| Factory Droid | `~/.factory/settings.json` | `SessionStart`, `SessionEnd` |
+| Cline CLI | `~/.cline/hooks/TaskStart` | `TaskStart` (chains an existing script) |
+| Universal shell | zsh, bash, fish, PowerShell, tmux | prompt / `pane-focus-in` / agent command wrappers |
+| Any other CLI agent | `tinydiff run -- <agent>` or `~/.config/tinydiff/agents.toml` | auto-launch + theme sync with zero hooks |
+| Aider | universal shell wrapper | auto-launch, theme sync, auto-commit awareness; no dedicated hook adapter |
 
-## How it works
+**Terminals**
 
-- **Live diff rail.** tinydiff reads Git state from the repository root, renders a compact accordion diff, and refreshes on filesystem changes and an idle safety interval. The UI is ratatui/crossterm; Git calls are shell-outs to `git`.
-- **Checkpoints and undo.** Review actions use Git-backed checkpoints/refs under `refs/tinydiff/*` and a separate index path where needed, so the rail can revert hunks or roll back a turn without mixing review state into normal staging.
-- **Push Lock.** `L` writes a marker under the resolved Git directory (`tinydiff-push-lock`) and manages a fenced block in `pre-push` when `core.hooksPath` is not custom. Agent hook guards block push commands while the lock is on; tinydiff sets `TINYDIFF_ALLOW_PUSH=1` only for the explicit `P` push path.
-- **`.env` guards.** Before stage-all/commit flows, tinydiff scans for unignored `.env`-style files (excluding `.env.example`, `.env.sample`, `.env.template`, `.env.dist`) and requires explicit confirmation.
-- **Local commit suggestions.** `g` shows an offline deterministic suggestion from staged or pending paths. `Tab` or `Right` accepts it when the input is empty; typing replaces it.
-- **Branch switch.** `b` lists local branches, switches with `git switch`, and can carry dirty work with an explicit confirmation when the normal switch is blocked by local changes.
+| Terminal | Auto-split |
+| --- | --- |
+| Windows Terminal | Right vertical split; focus stays in the agent pane |
+| tmux | `split-window -h -l 38` |
+| WezTerm | Right split at 25% |
+| Zellij | Right pane named `tinydiff` |
+| Kitty | `--location=vsplit --bias=25` |
+| iTerm2 | AppleScript vertical split; focus stays in the agent session |
+| Any other TTY | Open a split and run `tinydiff --follow` |
 
-![Push Lock toggle states](assets/push-lock-toggle.svg)
-
-![Workflow actions: stage, commit suggestion, branch switch, .env guard](assets/workflow-actions.svg)
-
-![Theme showcase](assets/themes-showcase.svg)
+Every merge is non-destructive and idempotent: unrelated hooks and JSON keys survive setup, a second setup adds nothing, and uninstall restores the file. Codex needs its one-time `/hooks` approval; OpenCode needs a restart to load the plugin.
 
 ## Keybindings
 
 | Key | Action |
-|-----|--------|
-| `↑`/`↓` or `j`/`k` | Move selection |
-| `Enter` | Fold/unfold file |
-| `Tab` | Cycle scope: Turn, Unreviewed, All, Commit |
-| `a` | Accept/stage selected hunk |
-| `A` | Stage all files, then prompt for commit |
-| `g` | Commit staged files |
-| `P` | Push with explicit confirmation |
-| `L` | Toggle Push Lock |
-| `b` | Switch local branch |
-| `x` | Revert selected hunk |
-| `u` | Undo last hunk action / undo turn rollback |
-| `R` | Roll back to latest turn checkpoint |
-| `s` | Save manual turn checkpoint |
-| `m` / `S` | Add review note / send review notes |
-| `c` | Copy selected diff |
-| `[` / `]` | Resize supported split panes |
-| `w` | Toggle wrap |
-| `z` | Toggle ticker/compact mode |
-| `?` | Toggle help |
-| `q` | Quit |
+| --- | --- |
+| `↑` / `↓`, `j` / `k` | Move selection, skipping separators |
+| `Enter` | Fold / unfold the focused file |
+| `a` | Accept the focused hunk into the index |
+| `x` | Revert the focused hunk (asks `y` / `n`) |
+| `u` | Undo the last revert |
+| `Tab` | Cycle scope: `Unreviewed · All · Commit` |
+| `c` | Copy the hunk as `@path:range` plus its patch |
+| `C` | Copy the hunk with a note |
+| `1`–`4` | Switch MRU repo tabs (`--follow`) |
+| `[` / `]` | Resize the split narrower / wider; Windows Terminal: `Alt+Shift+←` / `Alt+Shift+→` |
+| `w` | Toggle line wrapping |
+| `←` / `→` | Pan long lines |
+| `z` | Fold the rail to a two-line ticker |
+| `q` | Quit and remember this repo as dismissed |
+| Click / wheel | Select, fold, switch tabs, scroll |
 
-## Supported agents and terminals
+## Trust, diagnostics, clean uninstall
 
-<details>
-<summary>Agents</summary>
+- **100% local and offline.** No network calls, no telemetry, no account. Diffs come from your local Git plumbing.
+- **Read-only until you act.** The rail reads your Git state; it never mutates the worktree or index unless you press `a`, `x`, or `u`.
+- **Clean removal.** `tinydiff uninstall` removes only tinydiff's hooks and shell blocks; your own config survives.
 
-tinydiff can run beside Claude Code, OpenCode, Codex, Gemini CLI, and other CLI agents. `tinydiff run -- <agent>` is the zero-hook wrapper; `tinydiff setup` installs hook integrations for supported adapters.
+Run `tinydiff doctor` for a one-pass check of terminal split support, adapter configs, the stdout contract, and hook latency:
 
-</details>
-
-<details>
-<summary>Terminals</summary>
-
-Auto-split is supported in Windows Terminal, tmux, WezTerm, Zellij, Kitty, and iTerm2. In VS Code/Cursor, Ghostty, Apple Terminal, Alacritty, or plain shells, open a second pane and run `tinydiff --follow`.
-
-</details>
-
-## Diagnostics
-
-```bash
+```sh
 tinydiff doctor
-tinydiff theme --explain
 ```
-
-If `tinydiff run -- <agent>` starts the agent but no rail appears, the terminal likely has no split API. Use Windows Terminal/tmux/WezTerm/Zellij/Kitty/iTerm2 for auto-split, or run `tinydiff --follow` in a second pane.
 
 ## Contributing
 
-```bash
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
-```
+Issues and pull requests are welcome. The local gate is:
 
-CI runs on Ubuntu, macOS, Windows, and Rust 1.88 (MSRV). Keep changes small, preserve behavior, and add tests for regressions.
+```sh
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+```
 
 ## License
 
-[MIT](LICENSE)
+MIT
