@@ -615,37 +615,67 @@ fn review_comment_workflow_renders_badges_inline_lines_and_clears_with_shift_m()
 
 #[test]
 fn help_overlay_opens_closes_and_fits_from_26_to_120_columns() {
-    for width in [26u16, 36, 60, 120] {
+    for width in [26u16, 32, 42, 60, 140] {
         let mut app = app_with(vec![auth_file()]);
         let closed = render(&mut app, width, 24);
-        assert!(!closed.contains("Navigate & Click"), "width={width}");
+        assert!(!closed.contains("Push flow:"), "width={width}");
 
         press(&mut app, KeyCode::Char('?'));
         assert!(app.help_open, "width={width}");
         let opened = render(&mut app, width, 24);
-        assert!(opened.contains("Navigate & Click"), "width={width}");
-        assert!(opened.contains("Review:"), "width={width}");
-        assert!(opened.contains("Turn & Checkpoints:"), "width={width}");
-        assert!(opened.contains("Feedback:"), "width={width}");
-        assert!(opened.contains("Layout:"), "width={width}");
-        if width >= 40 {
-            assert!(
-                opened.contains("Review: a accept · x revert · u undo"),
-                "width={width}: {opened}"
-            );
-            assert!(
-                opened.contains("Turn & Checkpoints: Tab · s · R"),
-                "width={width}: {opened}"
-            );
-            assert!(
-                opened.contains("Feedback: m note · S send"),
-                "width={width}: {opened}"
-            );
-            assert!(
-                opened.contains("Layout: [ ] · w · z · q"),
-                "width={width}: {opened}"
-            );
+        let flattened = opened
+            .lines()
+            .map(|line| {
+                line.trim()
+                    .trim_start_matches(['│', '┌', '└'])
+                    .trim_end_matches(['│', '┐', '┘'])
+                    .trim()
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+
+        // Keybindings and bottom workflow guide + CLI commands stay visible at every width.
+        for token in [
+            "a/A",
+            "R",
+            "S",
+            "g",
+            "P",
+            "b",
+            "L",
+            "Push flow:",
+            "tinydiff open",
+            "tinydiff doctor",
+            "tinydiff uninstall",
+        ] {
+            if token == "a/A" && width >= 42 {
+                assert!(
+                    flattened.contains("a keep change") && flattened.contains("A keep all"),
+                    "missing keep hints at width={width}: {opened}"
+                );
+            } else {
+                assert!(
+                    flattened.contains(token),
+                    "missing {token:?} at width={width}: {opened}"
+                );
+            }
         }
+
+        if width >= 60 {
+            for heading in [
+                "Review & Keep:",
+                "Undo & Checkpoints:",
+                "Send Feedback to AI:",
+                "Commit, Push, Branch & Lock:",
+                "View & Help:",
+            ] {
+                assert!(
+                    flattened.contains(heading),
+                    "missing {heading:?} at width={width}: {opened}"
+                );
+            }
+        }
+
         for row in opened.lines() {
             assert_eq!(
                 row.chars().count(),
@@ -685,7 +715,7 @@ fn footer_question_mark_opens_the_help_overlay() {
         assert!(right > left, "width={width}");
         let _ = app.click(left + 1, y);
         assert!(app.help_open, "width={width}");
-        assert!(render(&mut app, width, 24).contains("Navigate & Click"));
+        assert!(render(&mut app, width, 24).contains("Push flow:"));
         press(&mut app, KeyCode::Esc);
     }
 }
