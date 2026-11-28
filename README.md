@@ -66,7 +66,7 @@ Use `tinydiff --theme terminal` to inherit your terminal's real background via O
 | Always-on live updates | Filesystem watcher + idle refresh | Re-run after every edit | Periodic refresh in a TUI | While the IDE has focus |
 | Auto-opens beside CLI agents | 9 agent hooks + universal shell + `run` wrapper | No | No | No |
 | Follows sessions & projects | `--follow`, MRU repo tabs | No | No | Per IDE window |
-| Mouse + single-hunk accept/revert/undo | Click/scroll + `a` / `x` / `u` | No | Hunk staging, keyboard-first | Mostly whole-file |
+| Hunk review & turn rollback | Click/scroll, `a`/`x`/`u`, `m`/`S` feedback, `s`/`R` turn checkpoints | No | Hunk staging, keyboard-first | Mostly whole-file |
 | Auto-matches agent theme | Live reload from agent config | No | Configurable | IDE theme only |
 | Footprint | ~1.7 MB, no `libgit2` / `syntect` | Git itself | Separate Go binary | Full IDE install |
 
@@ -111,10 +111,15 @@ Every merge is non-destructive and idempotent: unrelated hooks and JSON keys sur
 | `Enter` | Fold / unfold the focused file |
 | `a` | Accept the focused hunk into the index |
 | `x` | Revert the focused hunk (asks `y` / `n`) |
-| `u` | Undo the last revert |
-| `Tab` | Cycle scope: `Unreviewed · All · Commit` |
+| `u` | Undo the last revert or turn rollback |
+| `s` | Save a shadow turn checkpoint (`refs/tinydiff/`) |
+| `R` | Roll back the entire turn to the last checkpoint (confirm `[y/N]`) |
+| `Tab` | Cycle scope: `Turn · Unreviewed · All · Commit` |
 | `c` | Copy the hunk as `@path:range` plus its patch |
 | `C` | Copy the hunk with a note |
+| `m` | Add, edit, or delete (empty) a queued review comment on the hunk |
+| `M` | Clear all queued review comments for the active repo |
+| `S` | Send queued review comments to the adjacent agent pane (clipboard fallback, never presses Enter) |
 | `1`–`4` | Switch MRU repo tabs (`--follow`) |
 | `[` / `]` | Resize the split narrower / wider; Windows Terminal: `Alt+Shift+←` / `Alt+Shift+→` |
 | `w` | Toggle line wrapping |
@@ -126,7 +131,7 @@ Every merge is non-destructive and idempotent: unrelated hooks and JSON keys sur
 ## Trust, diagnostics, clean uninstall
 
 - **100% local and offline.** No network calls, no telemetry, no account. Diffs come from your local Git plumbing.
-- **Read-only until you act.** The rail reads your Git state; it never mutates the worktree or index unless you press `a`, `x`, or `u`.
+- **Read-only until you act.** The rail reads your Git state; it never mutates the worktree or index unless you press `a`, `x`, `u`, or `R`. Turn-start shadow checkpoints (`Turn` scope) live out of band under `refs/tinydiff/` without touching `HEAD` or your working tree.
 - **Clean removal.** `tinydiff uninstall` removes only tinydiff's hooks and shell blocks; your own config survives.
 
 Run `tinydiff doctor` for a one-pass check of terminal split support, adapter configs, the stdout contract, and hook latency:

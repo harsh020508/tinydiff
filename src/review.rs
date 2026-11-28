@@ -71,6 +71,33 @@ impl ReviewQueue {
         self.per_repo.remove(repo);
     }
 
+    pub fn clear_all(&mut self) {
+        self.per_repo.clear();
+    }
+
+    pub fn count_for_repo(&self, repo: &Path) -> usize {
+        self.per_repo.get(repo).map_or(0, |comments| comments.len())
+    }
+
+    /// Prune stale comments for `repo` whose file or hunk disappeared from the active diff.
+    pub fn prune_repo_files(&mut self, repo: &Path, files: &[crate::git::FileChange]) {
+        let Some(comments) = self.per_repo.get_mut(repo) else {
+            return;
+        };
+        comments.retain(|key, _| {
+            files.iter().any(|file| {
+                file.path == key.file_path
+                    && file
+                        .hunks
+                        .iter()
+                        .any(|hunk| hunk.header() == key.hunk_header)
+            })
+        });
+        if comments.is_empty() {
+            self.per_repo.remove(repo);
+        }
+    }
+
     pub fn prune_missing(&mut self, current_files: &[PathBuf]) {
         let present: std::collections::HashSet<PathBuf> = current_files.iter().cloned().collect();
         self.per_repo.retain(|repo, comments| {

@@ -6,6 +6,7 @@
 
 pub mod footer;
 pub mod header;
+pub mod help;
 pub mod list;
 
 use ratatui::layout::Rect;
@@ -63,6 +64,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             );
         }
         app.hit_map.clear();
+        app.scope_boxes.clear();
+        if app.help_open {
+            help::draw(frame, app, rail);
+        }
         return;
     }
 
@@ -117,6 +122,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         );
     } else {
         app.hit_map.clear();
+    }
+
+    if app.help_open {
+        help::draw(frame, app, rail);
     }
 }
 

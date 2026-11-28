@@ -316,6 +316,8 @@ fn keyboard_navigation_folds_reverts_and_cycles_scopes() {
     let _ = press(&mut app, KeyCode::Tab);
     assert_eq!(app.scope, Scope::LastCommit);
     let _ = press(&mut app, KeyCode::Tab);
+    assert_eq!(app.scope, Scope::Turn);
+    let _ = press(&mut app, KeyCode::Tab);
     assert_eq!(app.scope, Scope::Unreviewed);
 }
 
@@ -498,4 +500,104 @@ fn layout_is_stable_from_26_to_140_columns() {
         let _ = press(&mut app, KeyCode::Char(']'));
         let _ = render(&mut app, width, 24); // no panic, re-layout
     }
+}
+
+#[test]
+fn review_comment_workflow_renders_badges_inline_lines_and_clears_with_shift_m() {
+    let mut app = app_with(vec![auth_file(), route_file()]);
+
+    // Empty `S` shows helpful toast rather than failing silently.
+    let _ = press(&mut app, KeyCode::Char('S'));
+    assert_eq!(
+        app.toast.as_ref().map(|t| t.text.as_str()),
+        Some("No queued comments — press m on a hunk to add one")
+    );
+    app.toast = None;
+
+    // `m` opens inline comment prompt, Esc cancels, Enter saves + renders badge and `↳`.
+    let _ = press(&mut app, KeyCode::Char('m'));
+    assert!(matches!(
+        app.prompt.as_ref().map(|p| &p.kind),
+        Some(tinydiff::app::PromptKind::ReviewComment { .. })
+    ));
+    let prompt_text = render(&mut app, 60, 24);
+    assert!(
+        prompt_text.contains("Comment @src/auth.ts:"),
+        "{prompt_text}"
+    );
+    let _ = press(&mut app, KeyCode::Esc);
+    assert!(app.prompt.is_none());
+    assert_eq!(app.review_queue.count(), 0);
+
+    let _ = press(&mut app, KeyCode::Char('m'));
+    for ch in "check token expiry — 🔒".chars() {
+        let _ = press(&mut app, KeyCode::Char(ch));
+    }
+    let _ = press(&mut app, KeyCode::Enter);
+    assert_eq!(app.review_queue.count(), 1);
+    app.toast = None;
+
+    let rendered = render(&mut app, 60, 24);
+    assert!(rendered.contains("1 note"), "{rendered}");
+    assert!(rendered.contains("S send"), "{rendered}");
+    assert!(rendered.contains("↳ check token expiry — 🔒"), "{rendered}");
+
+    // Width sweep including Unicode comment truncation never panics and keeps scope labels intact.
+    for width in [26u16, 32, 36, 42, 60, 140] {
+        let out = render(&mut app, width, 24);
+        assert!(out.contains("All"), "missing All at {width}: {out}");
+    }
+
+    // Pressing `m` again pre-fills the existing comment; submitting empty deletes it.
+    let _ = press(&mut app, KeyCode::Char('m'));
+    assert_eq!(
+        app.prompt.as_ref().map(|p| p.input.as_str()),
+        Some("check token expiry — 🔒")
+    );
+    while !app.prompt.as_ref().is_none_or(|p| p.input.is_empty()) {
+        let _ = press(&mut app, KeyCode::Backspace);
+    }
+    let _ = press(&mut app, KeyCode::Enter);
+    assert_eq!(app.review_queue.count(), 0);
+    app.toast = None;
+
+    // Re-add, test diff refresh pruning when the file disappears, and test `Shift+M` clear.
+    let _ = press(&mut app, KeyCode::Char('m'));
+    for ch in "re-added".chars() {
+        let _ = press(&mut app, KeyCode::Char(ch));
+    }
+    let _ = press(&mut app, KeyCode::Enter);
+    assert_eq!(app.review_queue.count(), 1);
+    app.apply_output(output(&app, Scope::Unreviewed, vec![route_file()], None));
+    assert_eq!(
+        app.review_queue.count(),
+        0,
+        "stale comments for disappeared files/hunks must prune on refresh"
+    );
+
+    // Re-populate on route_file and clear via `Shift+M`.
+    app.apply_output(output(
+        &app,
+        Scope::Unreviewed,
+        vec![auth_file(), route_file()],
+        None,
+    ));
+    let _ = press(&mut app, KeyCode::Char('m'));
+    for ch in "clear me".chars() {
+        let _ = press(&mut app, KeyCode::Char(ch));
+    }
+    let _ = press(&mut app, KeyCode::Enter);
+    assert_eq!(app.review_queue.count(), 1);
+
+    // `Shift+M` clears the repo queue and drops inline comments and badges.
+    let _ = press(&mut app, KeyCode::Char('M'));
+    assert_eq!(app.review_queue.count(), 0);
+    assert_eq!(
+        app.toast.as_ref().map(|t| t.text.as_str()),
+        Some("Cleared 1 review comments")
+    );
+    app.toast = None;
+    let cleared = render(&mut app, 60, 24);
+    assert!(!cleared.contains("↳ clear me"), "{cleared}");
+    assert!(!cleared.contains("1 note"), "{cleared}");
 }

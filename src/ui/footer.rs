@@ -183,12 +183,187 @@ fn hint_spans(width: usize, ticker: bool, theme: &Theme) -> Vec<Span<'static>> {
     spans
 }
 
-pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
+fn clip_tail(text: &str, width: usize) -> String {
+    let count = text.chars().count();
+    if width == 0 {
+        return String::new();
+    }
+    if count <= width {
+        return text.to_string();
+    }
+    if width == 1 {
+        return "…".to_string();
+    }
+    let tail: String = text.chars().skip(count - (width - 1)).collect();
+    format!("…{tail}")
+}
+
+fn note_badge_text(notes: usize) -> String {
+    if notes == 1 {
+        "1 note".to_string()
+    } else {
+        format!("{notes} notes")
+    }
+}
+
+/// Fitted hint text when queued review comments exist; never cuts a word mid-way.
+pub fn review_hint_line(width: usize, ticker: bool, notes: usize) -> String {
+    if notes == 0 {
+        return hint_line(width, ticker);
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let budget = width - 1;
+    let badge = note_badge_text(notes);
+    let send = Hint {
+        key: "S",
+        label: "send",
+    };
+    let reserve = QUIT.text().chars().count() + SEPARATOR.chars().count();
+
+    let mut chosen: Vec<String> = Vec::new();
+    let mut used = 0usize;
+    let candidates = std::iter::once(badge)
+        .chain(std::iter::once(send.text()))
+        .chain(if ticker {
+            TICKER_HINTS.iter().map(Hint::text).collect::<Vec<_>>()
+        } else {
+            HINTS.iter().map(Hint::text).collect::<Vec<_>>()
+        });
+    for seg in candidates {
+        let cost = seg.chars().count()
+            + if chosen.is_empty() {
+                0
+            } else {
+                SEPARATOR.chars().count()
+            };
+        if used + cost + reserve > budget {
+            break;
+        }
+        used += cost;
+        chosen.push(seg);
+    }
+
+    if chosen.is_empty() {
+        let text = if budget < QUIT.text().chars().count() {
+            QUIT.key.to_string()
+        } else {
+            QUIT.text()
+        };
+        if width > text.chars().count() {
+            format!(" {text}")
+        } else {
+            text
+        }
+    } else {
+        format!(" {}{SEPARATOR}{}", chosen.join(SEPARATOR), QUIT.text())
+    }
+}
+
+/// Colored hint segments when review comments are queued.
+fn review_hint_spans(
+    width: usize,
+    ticker: bool,
+    notes: usize,
+    theme: &Theme,
+) -> Vec<Span<'static>> {
+    let key_style = Style::default().fg(theme.text);
+    let label_style = Style::default().fg(theme.text_muted);
+    let accent_style = Style::default().fg(theme.accent);
+    if width == 0 {
+        return vec![Span::raw("")];
+    }
+    let budget = width - 1;
+    let badge = note_badge_text(notes);
+    let send = Hint {
+        key: "S",
+        label: "send",
+    };
+    let reserve = QUIT.text().chars().count() + SEPARATOR.chars().count();
+
+    enum Seg {
+        Badge(String),
+        KeyLabel(&'static str, &'static str),
+    }
+    impl Seg {
+        fn width(&self) -> usize {
+            match self {
+                Seg::Badge(s) => s.chars().count(),
+                Seg::KeyLabel(k, l) => k.chars().count() + 1 + l.chars().count(),
+            }
+        }
+    }
+
+    let mut pool = vec![Seg::Badge(badge), Seg::KeyLabel(send.key, send.label)];
+    let base: &'static [Hint] = if ticker { &TICKER_HINTS } else { &HINTS };
+    for h in base {
+        pool.push(Seg::KeyLabel(h.key, h.label));
+    }
+
+    let mut chosen = Vec::new();
+    let mut used = 0usize;
+    for seg in pool {
+        let cost = seg.width()
+            + if chosen.is_empty() {
+                0
+            } else {
+                SEPARATOR.chars().count()
+            };
+        if used + cost + reserve > budget {
+            break;
+        }
+        used += cost;
+        chosen.push(seg);
+    }
+
+    let mut spans = vec![Span::raw(" ")];
+    if chosen.is_empty() {
+        let text = if budget < QUIT.text().chars().count() {
+            QUIT.key.to_string()
+        } else {
+            QUIT.text()
+        };
+        spans.push(Span::styled(text, key_style));
+        return spans;
+    }
+
+    for (idx, seg) in chosen.iter().enumerate() {
+        if idx > 0 {
+            spans.push(Span::styled(SEPARATOR, label_style));
+        }
+        match seg {
+            Seg::Badge(s) => spans.push(Span::styled(s.clone(), accent_style)),
+            Seg::KeyLabel(k, l) => {
+                spans.push(Span::styled(*k, key_style));
+                spans.push(Span::raw(" "));
+                spans.push(Span::styled(*l, label_style));
+            }
+        }
+    }
+    spans.push(Span::styled(SEPARATOR, label_style));
+    spans.push(Span::styled(QUIT.key, key_style));
+    spans.push(Span::raw(" "));
+    spans.push(Span::styled(QUIT.label, label_style));
+    spans
+}
+
+/// The subtle, always-clickable help hint at the far right of the footer.
+const HELP_HINT: &str = " ?";
+
+fn spans_width(spans: &[Span<'static>]) -> usize {
+    spans.iter().map(|span| span.content.chars().count()).sum()
+}
+
+pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     if area.height == 0 || area.width == 0 {
+        app.help_box = None;
         return;
     }
     let theme = app.theme;
     let inner = inner_width(area.width);
+    let help_width = HELP_HINT.chars().count();
+    let hints_width = inner.saturating_sub(help_width);
     let key_style = Style::default().fg(theme.text);
     let label_style = Style::default().fg(theme.text_muted);
 
@@ -199,14 +374,33 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
                 spans.push(Span::styled("Note", key_style));
                 spans.push(Span::styled(" ", label_style));
                 spans.push(Span::styled(
-                    clip(&prompt.input, inner.saturating_sub(5)),
+                    clip(&prompt.input, hints_width.saturating_sub(5)),
+                    key_style,
+                ));
+                spans.push(Span::styled("▏", key_style));
+            }
+            PromptKind::ReviewComment { file, hunk } => {
+                let target = app
+                    .prompt_target_label(file, hunk)
+                    .map(|label| format!("Comment @{label} > "))
+                    .unwrap_or_else(|| "Comment > ".to_string());
+                let prefix = if target.chars().count() + 4 <= hints_width {
+                    target
+                } else {
+                    "Comment > ".to_string()
+                };
+                let prefix_clipped = clip(&prefix, hints_width.saturating_sub(2));
+                let input_budget = hints_width.saturating_sub(prefix_clipped.chars().count() + 1);
+                spans.push(Span::styled(prefix_clipped, label_style));
+                spans.push(Span::styled(
+                    clip_tail(&prompt.input, input_budget),
                     key_style,
                 ));
                 spans.push(Span::styled("▏", key_style));
             }
             PromptKind::ConfirmRevert { .. } => {
                 spans.push(Span::styled(
-                    clip("revert this hunk? y / n", inner),
+                    clip("revert this hunk? y / n", hints_width),
                     key_style,
                 ));
             }
@@ -214,7 +408,7 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
                 spans.push(Span::styled(
                     clip(
                         &format!("Rollback entire turn to {short_oid}? [y/N]"),
-                        inner,
+                        hints_width,
                     ),
                     key_style,
                 ));
@@ -227,12 +421,39 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect) {
             theme.added
         };
         spans.push(Span::styled(
-            clip(&toast.text, inner),
+            clip(&toast.text, hints_width),
             Style::default().fg(color),
         ));
     } else {
-        spans.extend(hint_spans(inner, app.ticker, &theme));
+        let notes = app.review_queue.count();
+        if notes > 0 {
+            spans.extend(review_hint_spans(hints_width, app.ticker, notes, &theme));
+        } else {
+            spans.extend(hint_spans(hints_width, app.ticker, &theme));
+        }
     }
+
+    let gap = inner.saturating_sub(spans_width(&spans) + help_width);
+    if gap > 0 {
+        spans.push(Span::raw(" ".repeat(gap)));
+    }
+    spans.push(Span::styled(
+        HELP_HINT,
+        if app.help_open {
+            Style::default().fg(theme.accent)
+        } else {
+            label_style
+        },
+    ));
+    app.help_box = if inner >= help_width {
+        let left = area
+            .x
+            .saturating_add(1 + PAD_X as u16)
+            .saturating_add((inner - help_width) as u16);
+        Some((left, left.saturating_add(help_width as u16), area.y))
+    } else {
+        None
+    };
 
     let mut line_spans = vec![
         divider(&theme, false),
@@ -317,6 +538,23 @@ mod tests {
                 assert!(
                     known().iter().any(|k| k == segment),
                     "cut segment {segment:?} in {line:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn queued_note_footer_avoids_mid_word_truncation_across_widths() {
+        let mut allowed = known();
+        allowed.push("2 notes".to_string());
+        allowed.push("S send".to_string());
+        for width in [26usize, 32, 42, 60, 140] {
+            let line = review_hint_line(width, false, 2);
+            assert!(line.chars().count() <= width, "width={width}: {line:?}");
+            for segment in line.trim().split(SEPARATOR).filter(|part| !part.is_empty()) {
+                assert!(
+                    allowed.iter().any(|k| k == segment),
+                    "cut segment {segment:?} in width={width}: {line:?}"
                 );
             }
         }

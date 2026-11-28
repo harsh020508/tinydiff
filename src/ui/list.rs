@@ -67,6 +67,7 @@ fn render_row(
             clip("⋯", inner),
             Style::default().fg(theme.text_muted),
         )),
+        Row::Comment { file, hunk } => spans.extend(comment_spans(app, theme, file, hunk, inner)),
         Row::Line { file, hunk, line } => spans.extend(diff_spans(
             app,
             theme,
@@ -130,8 +131,20 @@ fn file_line(app: &App, theme: &Theme, file: usize, selected: bool, width: u16) 
     });
 
     let marker_text = if expanded { "▾ " } else { "▸ " };
+    let note_count = app.review_queue.count_for_file(&app.root, &change.path);
+    let badge = if note_count == 1 {
+        "· 1 note ".to_string()
+    } else if note_count > 1 {
+        format!("· {note_count} notes ")
+    } else {
+        String::new()
+    };
+    let badge_width = badge.chars().count();
+    let show_badge = note_count > 0 && inner >= right_width + badge_width + 6;
+    let shown_badge_width = if show_badge { badge_width } else { 0 };
+
     let directory_width = directory.chars().count();
-    let available = inner.saturating_sub(right_width + 1 + 2 + directory_width);
+    let available = inner.saturating_sub(right_width + shown_badge_width + 1 + 2 + directory_width);
     let name_clipped = clip(&name, available.max(1));
     let name_width = name_clipped.chars().count();
 
@@ -142,9 +155,12 @@ fn file_line(app: &App, theme: &Theme, file: usize, selected: bool, width: u16) 
     ];
 
     let used = 2 + directory_width + name_width; // marker + directory + name
-    let pad = inner.saturating_sub(used + right_width);
+    let pad = inner.saturating_sub(used + shown_badge_width + right_width);
     if pad > 0 {
         spans.push(Span::styled(" ".repeat(pad), Style::default().bg(bg)));
+    }
+    if show_badge {
+        spans.push(styled(badge, Style::default().fg(theme.accent)));
     }
 
     if placeholder {
@@ -194,6 +210,38 @@ fn note_spans(app: &App, theme: &Theme, file: usize, inner: usize) -> Vec<Span<'
         .unwrap_or_default();
     vec![Span::styled(
         clip(&note, inner.saturating_sub(2)),
+        Style::default()
+            .fg(theme.text_muted)
+            .add_modifier(Modifier::ITALIC),
+    )]
+}
+
+fn comment_spans(
+    app: &App,
+    theme: &Theme,
+    file: usize,
+    hunk_index: usize,
+    inner: usize,
+) -> Vec<Span<'static>> {
+    let Some(change) = app.file(file) else {
+        return Vec::new();
+    };
+    let Some(hunk) = change.hunks.get(hunk_index) else {
+        return Vec::new();
+    };
+    let comments = app
+        .review_queue
+        .get_for_hunk(&app.root, &change.path, &hunk.header());
+    if comments.is_empty() {
+        return Vec::new();
+    }
+    let joined = comments
+        .iter()
+        .map(|comment| comment.comment_text.as_str())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    vec![Span::styled(
+        clip(&format!("  ↳ {joined}"), inner),
         Style::default()
             .fg(theme.text_muted)
             .add_modifier(Modifier::ITALIC),

@@ -494,6 +494,392 @@ pub fn spawn_resize(plan: &ResizePlan) -> io::Result<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Send-to-agent dispatch (`S`)
+
+/// One command step when dispatching review comments to an adjacent pane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SendCommand {
+    pub program: String,
+    pub args: Vec<String>,
+    pub stdin: Option<String>,
+}
+
+/// Resolved strategy for sending review feedback toward an adjacent pane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SendPlan {
+    /// Run a sequence of pane commands (never sending Enter/CR).
+    Commands(Vec<SendCommand>),
+    /// Copy to the clipboard and optionally move focus toward the left pane.
+    Clipboard { focus: Option<SendCommand> },
+}
+
+/// Outcome returned to the UI so it can show the right status toast.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendOutcome {
+    SentToPane,
+    CopiedToClipboard,
+}
+
+/// Build the pure dispatch plan for `kind`.
+///
+/// Never appends `\r` or an Enter keypress: pasted prompts wait in the agent's
+/// input box for human confirmation.
+pub fn send_plan_for_pane(kind: &TerminalKind, target_pane: Option<&str>, text: &str) -> SendPlan {
+    let payload = text.trim_end_matches(['\r', '\n']);
+    match *kind {
+        TerminalKind::Tmux => {
+            let target = target_pane.unwrap_or("{left-of}").to_string();
+            SendPlan::Commands(vec![
+                SendCommand {
+                    program: "tmux".to_string(),
+                    args: vec!["load-buffer".to_string(), "-".to_string()],
+                    stdin: Some(payload.to_string()),
+                },
+                SendCommand {
+                    program: "tmux".to_string(),
+                    args: vec![
+                        "paste-buffer".to_string(),
+                        "-p".to_string(),
+                        "-t".to_string(),
+                        target,
+                    ],
+                    stdin: None,
+                },
+            ])
+        }
+        TerminalKind::WezTerm => {
+            let Some(target) = target_pane.filter(|p| !p.is_empty()) else {
+                return SendPlan::Clipboard { focus: None };
+            };
+            SendPlan::Commands(vec![SendCommand {
+                program: "wezterm".to_string(),
+                args: vec![
+                    "cli".to_string(),
+                    "send-text".to_string(),
+                    "--pane-id".to_string(),
+                    target.to_string(),
+                ],
+                stdin: Some(payload.to_string()),
+            }])
+        }
+        TerminalKind::Kitty => SendPlan::Commands(vec![SendCommand {
+            program: "kitten".to_string(),
+            args: vec![
+                "@".to_string(),
+                "send-text".to_string(),
+                "--match".to_string(),
+                "neighbor:left".to_string(),
+                "--stdin".to_string(),
+            ],
+            stdin: Some(format!("\x1b[200~{payload}\x1b[201~")),
+        }]),
+        TerminalKind::Zellij => SendPlan::Commands(vec![
+            SendCommand {
+                program: "zellij".to_string(),
+                args: vec![
+                    "action".to_string(),
+                    "move-focus".to_string(),
+                    "left".to_string(),
+                ],
+                stdin: None,
+            },
+            SendCommand {
+                program: "zellij".to_string(),
+                args: vec![
+                    "action".to_string(),
+                    "write-chars".to_string(),
+                    payload.to_string(),
+                ],
+                stdin: None,
+            },
+        ]),
+        TerminalKind::WindowsTerminal { wsl: false } => SendPlan::Clipboard {
+            focus: Some(SendCommand {
+                program: "wt".to_string(),
+                args: vec![
+                    "-w".to_string(),
+                    "0".to_string(),
+                    "move-focus".to_string(),
+                    "left".to_string(),
+                ],
+                stdin: None,
+            }),
+        },
+        TerminalKind::WindowsTerminal { wsl: true } => SendPlan::Clipboard {
+            focus: Some(SendCommand {
+                program: "cmd.exe".to_string(),
+                args: vec![
+                    "/c".to_string(),
+                    "wt.exe".to_string(),
+                    "-w".to_string(),
+                    "0".to_string(),
+                    "move-focus".to_string(),
+                    "left".to_string(),
+                ],
+                stdin: None,
+            }),
+        },
+        TerminalKind::ITerm2
+        | TerminalKind::VsCode
+        | TerminalKind::Ghostty
+        | TerminalKind::AppleTerminal
+        | TerminalKind::Alacritty
+        | TerminalKind::Unsupported => SendPlan::Clipboard { focus: None },
+    }
+}
+
+/// Pick the sibling tmux pane from `tmux list-panes -F "#{pane_id} #{pane_active}"`.
+pub fn parse_tmux_target_pane(stdout: &str, own_pane: Option<&str>) -> Option<String> {
+    let panes: Vec<(&str, bool)> = stdout
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let id = parts.next()?;
+            let active = parts.next() == Some("1");
+            Some((id, active))
+        })
+        .collect();
+
+    if let Some(own) = own_pane.filter(|p| !p.is_empty()) {
+        panes
+            .iter()
+            .find(|(id, active)| *id != own && !*active)
+            .or_else(|| panes.iter().find(|(id, _)| *id != own))
+            .map(|(id, _)| (*id).to_string())
+    } else if panes.len() > 1 {
+        panes
+            .iter()
+            .find(|(_, active)| !*active)
+            .or_else(|| panes.first())
+            .map(|(id, _)| (*id).to_string())
+    } else {
+        None
+    }
+}
+
+/// Parse `wezterm cli get-pane-direction left` output into a pane id.
+pub fn parse_wezterm_direction_pane(stdout: &str) -> Option<String> {
+    let trimmed = stdout.trim();
+    if !trimmed.is_empty() && trimmed.chars().all(|ch| ch.is_ascii_digit()) {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+/// Pick a sibling WezTerm pane from `wezterm cli list --format json`.
+pub fn parse_wezterm_list_pane(json: &str, own_pane: Option<&str>) -> Option<String> {
+    let items: serde_json::Value = serde_json::from_str(json).ok()?;
+    let array = items.as_array()?;
+    let own_num = own_pane.and_then(|s| s.trim().parse::<u64>().ok());
+
+    let own_tab = own_num.and_then(|own| {
+        array.iter().find_map(|entry| {
+            if entry.get("pane_id")?.as_u64()? == own {
+                entry.get("tab_id").and_then(|v| v.as_u64())
+            } else {
+                None
+            }
+        })
+    });
+
+    if let Some(tab) = own_tab {
+        if let Some(same_tab) = array.iter().find_map(|entry| {
+            let id = entry.get("pane_id")?.as_u64()?;
+            let entry_tab = entry.get("tab_id")?.as_u64()?;
+            (entry_tab == tab && Some(id) != own_num).then(|| id.to_string())
+        }) {
+            return Some(same_tab);
+        }
+    }
+
+    array.iter().find_map(|entry| {
+        let id = entry.get("pane_id")?.as_u64()?;
+        (Some(id) != own_num).then(|| id.to_string())
+    })
+}
+
+fn run_capture(program: &str, args: &[&str]) -> Option<String> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(800);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                let mut out = String::new();
+                if let Some(mut stdout) = child.stdout.take() {
+                    let _ = std::io::Read::read_to_string(&mut stdout, &mut out);
+                }
+                return Some(out);
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+fn discover_tmux_pane(env: &EnvSnapshot) -> Option<String> {
+    let own = env.get("TMUX_PANE");
+    if let Some(left) = run_capture(
+        "tmux",
+        &["display-message", "-p", "-t", "{left-of}", "#{pane_id}"],
+    ) {
+        let trimmed = left.trim();
+        if !trimmed.is_empty() && Some(trimmed) != own {
+            return Some(trimmed.to_string());
+        }
+    }
+    let list = run_capture("tmux", &["list-panes", "-F", "#{pane_id} #{pane_active}"])?;
+    parse_tmux_target_pane(&list, own)
+}
+
+fn discover_wezterm_pane(env: &EnvSnapshot) -> Option<String> {
+    if let Some(out) = run_capture("wezterm", &["cli", "get-pane-direction", "left"]) {
+        if let Some(id) = parse_wezterm_direction_pane(&out) {
+            return Some(id);
+        }
+    }
+    let json = run_capture("wezterm", &["cli", "list", "--format", "json"])?;
+    let own = env.get("WEZTERM_PANE");
+    parse_wezterm_list_pane(&json, own)
+}
+
+fn spawn_command_detached(step: &SendCommand) -> io::Result<()> {
+    let mut command = Command::new(&step.program);
+    command
+        .args(&step.args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        command.creation_flags(0x0000_0008 | 0x0000_0200);
+    }
+
+    command.spawn()?;
+    Ok(())
+}
+
+fn run_command_step(step: &SendCommand) -> Result<(), String> {
+    let has_stdin = step.stdin.is_some();
+    let mut command = Command::new(&step.program);
+    command
+        .args(&step.args)
+        .stdin(if has_stdin {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("failed to run `{}`: {e}", step.program))?;
+
+    if let Some(input) = &step.stdin {
+        use std::io::Write;
+        if let Some(mut pipe) = child.stdin.take() {
+            pipe.write_all(input.as_bytes())
+                .map_err(|e| format!("failed writing stdin to `{}`: {e}", step.program))?;
+            // Dropped at scope exit so the receiver sees EOF immediately.
+        }
+    }
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(format!("`{}` exited with {status}", step.program))
+                };
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("`{}` timed out", step.program));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return Err(format!("`{}` wait failed: {e}", step.program)),
+        }
+    }
+}
+
+/// Dispatch `text` toward an adjacent coding-agent pane, falling back cleanly
+/// to the clipboard whenever no multiplexer paste channel is available.
+pub fn send_to_agent_pane(
+    kind: &TerminalKind,
+    text: &str,
+    env: &EnvSnapshot,
+) -> Result<SendOutcome, String> {
+    let target_pane = match *kind {
+        TerminalKind::Tmux => match discover_tmux_pane(env) {
+            Some(id) => Some(id),
+            None => {
+                crate::clipboard::copy(text)?;
+                return Ok(SendOutcome::CopiedToClipboard);
+            }
+        },
+        TerminalKind::WezTerm => match discover_wezterm_pane(env) {
+            Some(id) => Some(id),
+            None => {
+                crate::clipboard::copy(text)?;
+                return Ok(SendOutcome::CopiedToClipboard);
+            }
+        },
+        TerminalKind::Kitty => {
+            if check_kitty_remote().is_err() {
+                crate::clipboard::copy(text)?;
+                return Ok(SendOutcome::CopiedToClipboard);
+            }
+            None
+        }
+        _ => None,
+    };
+
+    match send_plan_for_pane(kind, target_pane.as_deref(), text) {
+        SendPlan::Commands(steps) => {
+            for step in &steps {
+                if run_command_step(step).is_err() {
+                    crate::clipboard::copy(text)?;
+                    return Ok(SendOutcome::CopiedToClipboard);
+                }
+            }
+            Ok(SendOutcome::SentToPane)
+        }
+        SendPlan::Clipboard { focus } => {
+            crate::clipboard::copy(text)?;
+            if let Some(step) = focus {
+                let _ = spawn_command_detached(&step);
+            }
+            Ok(SendOutcome::CopiedToClipboard)
+        }
+    }
+}
+
 /// Quote a path or key for the shell that a multiplexer will run it in.
 fn quote_for_shell(value: &str) -> String {
     if value.contains(' ') || value.contains('\'') {
@@ -657,5 +1043,117 @@ mod tests {
             cwd: std::env::temp_dir(),
         };
         assert!(spawn(&plan).is_err());
+    }
+
+    #[test]
+    fn tmux_send_plan_uses_bracketed_paste_without_enter() {
+        let plan = send_plan_for_pane(&TerminalKind::Tmux, Some("%2"), "fix auth\n");
+        let SendPlan::Commands(steps) = plan else {
+            panic!("expected tmux commands");
+        };
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].program, "tmux");
+        assert_eq!(steps[0].args, vec!["load-buffer", "-"]);
+        assert_eq!(steps[0].stdin.as_deref(), Some("fix auth"));
+        assert_eq!(steps[1].program, "tmux");
+        assert_eq!(steps[1].args, vec!["paste-buffer", "-p", "-t", "%2"]);
+        assert_eq!(steps[1].stdin, None);
+        assert!(!steps[0].stdin.as_deref().unwrap_or("").contains('\r'));
+    }
+
+    #[test]
+    fn tmux_pane_parser_picks_inactive_sibling_pane() {
+        assert_eq!(
+            parse_tmux_target_pane("%0 0\n%1 1\n", Some("%1")),
+            Some("%0".to_string())
+        );
+        assert_eq!(parse_tmux_target_pane("%1 1\n", Some("%1")), None);
+        assert_eq!(
+            parse_tmux_target_pane("%3 1\n%4 0\n", None),
+            Some("%4".to_string())
+        );
+    }
+
+    #[test]
+    fn wezterm_send_plan_targets_pane_id_without_no_paste_or_enter() {
+        let plan = send_plan_for_pane(&TerminalKind::WezTerm, Some("7"), "check nil\r\n");
+        let SendPlan::Commands(steps) = plan else {
+            panic!("expected wezterm commands");
+        };
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].program, "wezterm");
+        assert_eq!(steps[0].args, vec!["cli", "send-text", "--pane-id", "7"]);
+        assert!(!steps[0].args.iter().any(|a| a == "--no-paste"));
+        assert_eq!(steps[0].stdin.as_deref(), Some("check nil"));
+    }
+
+    #[test]
+    fn wezterm_pane_parsers_handle_direction_and_json_fallback() {
+        assert_eq!(parse_wezterm_direction_pane(" 12 \n"), Some("12".into()));
+        assert_eq!(parse_wezterm_direction_pane("error"), None);
+        let json = r#"[{"pane_id":1,"tab_id":0},{"pane_id":2,"tab_id":0}]"#;
+        assert_eq!(parse_wezterm_list_pane(json, Some("2")), Some("1".into()));
+    }
+
+    #[test]
+    fn kitty_send_plan_wraps_in_bracketed_paste_without_enter() {
+        let plan = send_plan_for_pane(&TerminalKind::Kitty, None, "fix bug\n");
+        let SendPlan::Commands(steps) = plan else {
+            panic!("expected kitty commands");
+        };
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].program, "kitten");
+        assert_eq!(
+            steps[0].args,
+            vec!["@", "send-text", "--match", "neighbor:left", "--stdin"]
+        );
+        assert_eq!(steps[0].stdin.as_deref(), Some("\x1b[200~fix bug\x1b[201~"));
+    }
+
+    #[test]
+    fn zellij_send_plan_focuses_left_and_writes_chars_without_enter() {
+        let plan = send_plan_for_pane(&TerminalKind::Zellij, None, "fix bug\n");
+        let SendPlan::Commands(steps) = plan else {
+            panic!("expected zellij commands");
+        };
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].program, "zellij");
+        assert_eq!(steps[0].args, vec!["action", "move-focus", "left"]);
+        assert_eq!(steps[1].program, "zellij");
+        assert_eq!(steps[1].args, vec!["action", "write-chars", "fix bug"]);
+    }
+
+    #[test]
+    fn wt_send_plan_uses_clipboard_and_focuses_left() {
+        let native = send_plan_for_pane(&TerminalKind::WindowsTerminal { wsl: false }, None, "hi");
+        assert_eq!(
+            native,
+            SendPlan::Clipboard {
+                focus: Some(SendCommand {
+                    program: "wt".to_string(),
+                    args: vec!["-w".into(), "0".into(), "move-focus".into(), "left".into()],
+                    stdin: None,
+                }),
+            }
+        );
+
+        let wsl = send_plan_for_pane(&TerminalKind::WindowsTerminal { wsl: true }, None, "hi");
+        assert_eq!(
+            wsl,
+            SendPlan::Clipboard {
+                focus: Some(SendCommand {
+                    program: "cmd.exe".to_string(),
+                    args: vec![
+                        "/c".into(),
+                        "wt.exe".into(),
+                        "-w".into(),
+                        "0".into(),
+                        "move-focus".into(),
+                        "left".into()
+                    ],
+                    stdin: None,
+                }),
+            }
+        );
     }
 }

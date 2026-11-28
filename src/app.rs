@@ -43,6 +43,10 @@ pub enum Row {
         hunk: usize,
         line: usize,
     },
+    Comment {
+        file: usize,
+        hunk: usize,
+    },
 }
 
 impl Row {
@@ -85,6 +89,7 @@ impl Toast {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PromptKind {
     Note,
+    ReviewComment { file: usize, hunk: usize },
     ConfirmRevert { file: usize, hunk: usize },
     ConfirmRollback { short_oid: String },
 }
@@ -153,6 +158,12 @@ pub struct App {
     pub follow: bool,
     pub tabs: Vec<Tab>,
     pub tab_boxes: Vec<(u16, u16, u16, usize)>,
+    /// Row 2 scope-pill hit boxes: `(left, right, y, scope)`.
+    pub scope_boxes: Vec<(u16, u16, u16, Scope)>,
+    /// Footer `?` hit box: `(left, right, y)`.
+    pub help_box: Option<(u16, u16, u16)>,
+    /// Whether the compact in-app key guide is visible.
+    pub help_open: bool,
     pub width_limit: Option<u16>,
     pub scope: Scope,
     pub files: Vec<FileChange>,
@@ -172,6 +183,7 @@ pub struct App {
     pub prompt: Option<Prompt>,
     pub undo_len: usize,
     pub turn_rollback_stack: Vec<crate::checkpoint::Checkpoint>,
+    pub review_queue: crate::review::ReviewQueue,
     pub quit: bool,
     pub dirty: bool,
     pub pulse: bool,
@@ -228,6 +240,9 @@ impl App {
             follow: options.follow,
             tabs,
             tab_boxes: Vec::new(),
+            scope_boxes: Vec::new(),
+            help_box: None,
+            help_open: false,
             width_limit: options.width,
             scope: options.scope,
             files: Vec::new(),
@@ -247,6 +262,7 @@ impl App {
             prompt: None,
             undo_len: 0,
             turn_rollback_stack: Vec::new(),
+            review_queue: crate::review::ReviewQueue::new(),
             quit: false,
             dirty: true,
             pulse: false,
@@ -344,6 +360,11 @@ impl App {
             .unwrap_or_else(|| "repo".to_string())
     }
 
+    pub fn toggle_help(&mut self) {
+        self.help_open = !self.help_open;
+        self.dirty = true;
+    }
+
     pub fn should_quit(&self) -> bool {
         self.quit
     }
@@ -388,7 +409,7 @@ impl App {
                     Some((file, 0))
                 }
             }
-            Row::Note { .. } | Row::Separator => None,
+            Row::Note { .. } | Row::Separator | Row::Comment { .. } => None,
         }
     }
 
@@ -439,6 +460,18 @@ impl App {
 
     /// Click a tab or a screen row from the last frame's hit boxes.
     pub fn click(&mut self, x: u16, y: u16) -> Vec<Job> {
+        if self.help_open {
+            self.help_open = false;
+            self.dirty = true;
+            return Vec::new();
+        }
+        if let Some((left, right, row)) = self.help_box {
+            if y == row && x >= left && x < right {
+                self.help_open = true;
+                self.dirty = true;
+                return Vec::new();
+            }
+        }
         if let Some(index) = self
             .tab_boxes
             .iter()
@@ -446,6 +479,16 @@ impl App {
             .map(|(_, _, _, index)| *index)
         {
             return self.select_tab(index);
+        }
+        if let Some(scope) = self
+            .scope_boxes
+            .iter()
+            .find(|(left, right, row, _)| y == *row && x >= *left && x < *right)
+            .map(|(_, _, _, scope)| *scope)
+        {
+            let mut jobs = Vec::new();
+            self.select_scope(scope, &mut jobs);
+            return jobs;
         }
         let Some(index) = self
             .hit_map
@@ -566,6 +609,7 @@ impl App {
     }
 
     fn rebuild_rows(&mut self) {
+        let keep_row = self.selected_row();
         let mut rows = Vec::new();
         for (index, file) in self.files.iter().enumerate() {
             rows.push(Row::File { file: index });
@@ -587,9 +631,24 @@ impl App {
                         line: line_index,
                     });
                 }
+                if !self
+                    .review_queue
+                    .get_for_hunk(&self.root, &file.path, &hunk.header())
+                    .is_empty()
+                {
+                    rows.push(Row::Comment {
+                        file: index,
+                        hunk: hunk_index,
+                    });
+                }
             }
         }
         self.rows = rows;
+        if let Some(prev) = keep_row {
+            if let Some(pos) = self.rows.iter().position(|row| *row == prev) {
+                self.selected = pos;
+            }
+        }
         self.clamp_selection();
         self.dirty = true;
     }
@@ -628,9 +687,10 @@ impl App {
 
     fn selected_file_path(&self) -> Option<String> {
         match self.selected_row()? {
-            Row::File { file } | Row::Line { file, .. } | Row::Note { file } => {
-                self.files.get(file).map(|change| change.path.clone())
-            }
+            Row::File { file }
+            | Row::Line { file, .. }
+            | Row::Note { file }
+            | Row::Comment { file, .. } => self.files.get(file).map(|change| change.path.clone()),
             Row::Separator => None,
         }
     }
@@ -672,6 +732,7 @@ impl App {
         });
 
         self.files = files;
+        self.review_queue.prune_repo_files(&self.root, &self.files);
         self.previous = self
             .files
             .iter()
@@ -742,6 +803,13 @@ impl App {
     }
 
     fn on_mouse(&mut self, mouse: MouseEvent) -> Vec<Job> {
+        if self.help_open {
+            if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+                self.help_open = false;
+                self.dirty = true;
+            }
+            return Vec::new();
+        }
         match mouse.kind {
             MouseEventKind::ScrollUp => {
                 self.wheel(-3);
@@ -764,6 +832,16 @@ impl App {
             self.quit = true;
             return;
         }
+        if self.help_open {
+            match key.code {
+                KeyCode::Char('?') | KeyCode::Esc | KeyCode::Enter => {
+                    self.help_open = false;
+                    self.dirty = true;
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.prompt.is_some() {
             self.on_prompt_key(key, jobs);
             return;
@@ -772,6 +850,7 @@ impl App {
             KeyCode::Char(ch) if self.follow && ('1'..='4').contains(&ch) => {
                 jobs.extend(self.select_tab(ch as usize - '1' as usize));
             }
+            KeyCode::Char('?') => self.toggle_help(),
             KeyCode::Char('q') => {
                 if let Some(session) = &self.session {
                     let _ = session::record_dismissal(session, &self.root.to_string_lossy());
@@ -787,6 +866,9 @@ impl App {
             KeyCode::Char('s') => self.save_turn_checkpoint(jobs),
             KeyCode::Char('u') => self.on_undo_key(jobs),
             KeyCode::Char('c') => self.copy_selection(None),
+            KeyCode::Char('m') => self.start_review_comment(),
+            KeyCode::Char('M') => self.clear_review_comments(),
+            KeyCode::Char('S') => self.send_review_comments(),
             KeyCode::Char('R') => self.start_roll_back(),
             KeyCode::Char('C') => {
                 self.prompt = Some(Prompt {
@@ -843,7 +925,14 @@ impl App {
     }
 
     fn cycle_scope(&mut self, jobs: &mut Vec<Job>) {
-        self.scope = self.scope.next_scope();
+        self.select_scope(self.scope.next_scope(), jobs);
+    }
+
+    fn select_scope(&mut self, scope: Scope, jobs: &mut Vec<Job>) {
+        if self.scope == scope {
+            return;
+        }
+        self.scope = scope;
         self.committed = None;
         self.pan = 0;
         self.schedule_refresh(jobs);
@@ -1044,6 +1133,20 @@ impl App {
                 }
                 _ => {}
             },
+            PromptKind::ReviewComment { file, hunk } => match key.code {
+                KeyCode::Esc => keep = false,
+                KeyCode::Enter => {
+                    keep = false;
+                    self.commit_review_comment(file, hunk, &prompt.input);
+                }
+                KeyCode::Backspace => {
+                    prompt.input.pop();
+                }
+                KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    prompt.input.push(ch);
+                }
+                _ => {}
+            },
             PromptKind::ConfirmRevert { file, hunk } => match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
                     keep = false;
@@ -1067,6 +1170,122 @@ impl App {
         self.dirty = true;
     }
 
+    /// Target `path:range` label for the review-comment prompt in the footer.
+    pub fn prompt_target_label(&self, file: usize, hunk: usize) -> Option<String> {
+        let change = self.files.get(file)?;
+        let hunk_data = change.hunks.get(hunk)?;
+        let (start, end) = hunk_line_range(hunk_data);
+        Some(format!("{}:{}", change.path, format_line_range(start, end)))
+    }
+
+    fn start_review_comment(&mut self) {
+        let Some((file, hunk)) = self.hunk_at_selection() else {
+            self.toast("no hunk selected", true);
+            return;
+        };
+        let Some(change) = self.files.get(file) else {
+            return;
+        };
+        let Some(hunk_data) = change.hunks.get(hunk) else {
+            return;
+        };
+        let existing = self
+            .review_queue
+            .get_for_hunk(&self.root, &change.path, &hunk_data.header())
+            .into_iter()
+            .next()
+            .map(|c| c.comment_text)
+            .unwrap_or_default();
+        self.prompt = Some(Prompt {
+            kind: PromptKind::ReviewComment { file, hunk },
+            input: existing,
+        });
+    }
+
+    fn commit_review_comment(&mut self, file: usize, hunk: usize, raw: &str) {
+        let Some(change) = self.files.get(file) else {
+            return;
+        };
+        let Some(hunk_data) = change.hunks.get(hunk) else {
+            return;
+        };
+        let header = hunk_data.header();
+        let (start_line, end_line) = hunk_line_range(hunk_data);
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            let had_existing = !self
+                .review_queue
+                .get_for_hunk(&self.root, &change.path, &header)
+                .is_empty();
+            self.review_queue
+                .remove(&change.path, &header, start_line, end_line);
+            self.rebuild_rows();
+            if had_existing {
+                self.toast("Removed review comment", false);
+            }
+            return;
+        }
+        let snippet = hunk_patch(change, hunk).unwrap_or_default();
+        self.review_queue.upsert(crate::review::ReviewComment {
+            repo: self.root.clone(),
+            file_path: change.path.clone(),
+            hunk_header: header,
+            start_line,
+            end_line,
+            snippet,
+            comment_text: trimmed.to_string(),
+        });
+        self.rebuild_rows();
+        self.toast(
+            format!("Queued review comment ({})", self.review_queue.count()),
+            false,
+        );
+    }
+
+    fn clear_review_comments(&mut self) {
+        let count = self.review_queue.count_for_repo(&self.root);
+        self.review_queue.clear(&self.root);
+        self.rebuild_rows();
+        self.toast(format!("Cleared {count} review comments"), false);
+    }
+
+    fn send_review_comments(&mut self) {
+        let count = self.review_queue.count();
+        let Some(prompt) = self.review_queue.format_review_prompt() else {
+            self.toast("No queued comments — press m on a hunk to add one", false);
+            return;
+        };
+        let env = crate::session::EnvSnapshot::from_process();
+        match crate::launcher::send_to_agent_pane(&self.terminal, &prompt, &env) {
+            Ok(crate::launcher::SendOutcome::SentToPane) => {
+                self.review_queue.clear_all();
+                self.rebuild_rows();
+                self.toast(format!("Sent {count} comments to agent"), false);
+            }
+            Ok(crate::launcher::SendOutcome::CopiedToClipboard) => {
+                self.review_queue.clear_all();
+                self.rebuild_rows();
+                self.toast(
+                    format!("Copied {count} comments — press Ctrl+V in agent"),
+                    false,
+                );
+            }
+            Err(err) => match clipboard::copy(&prompt) {
+                Ok(_) => {
+                    self.review_queue.clear_all();
+                    self.rebuild_rows();
+                    self.toast(
+                        format!("Copied {count} comments — press Ctrl+V in agent"),
+                        false,
+                    );
+                }
+                Err(copy_err) => {
+                    self.toast(format!("send failed: {err} ({copy_err})"), true);
+                }
+            },
+        }
+    }
+
     fn copy_selection(&mut self, note: Option<String>) {
         let Some((file, hunk)) = self.hunk_at_selection() else {
             self.toast("no hunk selected", true);
@@ -1082,23 +1301,8 @@ impl App {
             self.toast("cannot build the hunk patch", true);
             return;
         };
-        let start = hunk_data
-            .lines
-            .iter()
-            .filter_map(|line| line.new_lineno)
-            .min()
-            .unwrap_or(hunk_data.new_start);
-        let end = hunk_data
-            .lines
-            .iter()
-            .filter_map(|line| line.new_lineno)
-            .max()
-            .unwrap_or(start);
-        let range = if start == end {
-            start.to_string()
-        } else {
-            format!("{start}-{end}")
-        };
+        let (start, end) = hunk_line_range(hunk_data);
+        let range = format_line_range(start, end);
         let path = change.path.clone();
         let mut snippet = String::new();
         if let Some(note) = note {
@@ -1401,6 +1605,30 @@ impl App {
     fn head_changed_recently(&self) -> bool {
         self.head_changed_at
             .is_some_and(|at| at.elapsed() <= COMMIT_FLIP_WINDOW)
+    }
+}
+
+fn hunk_line_range(hunk: &Hunk) -> (usize, usize) {
+    let start = hunk
+        .lines
+        .iter()
+        .filter_map(|line| line.new_lineno)
+        .min()
+        .unwrap_or(hunk.new_start) as usize;
+    let end = hunk
+        .lines
+        .iter()
+        .filter_map(|line| line.new_lineno)
+        .max()
+        .unwrap_or(start as u32) as usize;
+    (start, end)
+}
+
+fn format_line_range(start: usize, end: usize) -> String {
+    if start == end {
+        start.to_string()
+    } else {
+        format!("{start}-{end}")
     }
 }
 
