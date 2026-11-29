@@ -14,11 +14,32 @@ A slim, always-on terminal git diff rail that opens alongside CLI coding agents 
 
 ## Why tinydiff
 
-- **Terminal diff visibility and comprehension debt.** CLI agents edit files faster than terminal scrollback can show, so changes get rubber-stamped or opened in an IDE to be read properly ([r/ClaudeAI](https://www.reddit.com/r/ClaudeAI/comments/1w1atmj/anyone_using_claude_code_in_the_terminal_how_do/), [r/ExperiencedDevs](https://www.reddit.com/r/ExperiencedDevs/comments/1y5bh5q/how_do_you_review_code_changes_that_claude_code/), [r/ClaudeCode](https://www.reddit.com/r/ClaudeCode/comments/1vqun37/im_new_to_claude_code_and_am_baffled_by_the_way/), [X @jeremytwei](https://x.com/jeremytwei/status/2015886793955229705), [X @steipete](https://x.com/steipete/status/1956465968835915897), [X @bcherny](https://x.com/bcherny/status/2007179861115511237)).
-- **Built-in `/rewind` misses shell side effects.** Agent rewind often ignores files changed by bash commands or subagents, leaving a half-reverted working tree ([r/ClaudeAI — rewind and bash](https://www.reddit.com/r/ClaudeAI/comments/1u8cgpc/claude_codes_rewind_isnt_an_undo_button_it_doesnt/), [r/ClaudeAI — what rewind tracks](https://www.reddit.com/r/ClaudeAI/comments/1xjl1ue/before_you_trust_rewind_in_claude_code_check/)).
-- **Prompt rules do not stop `git push`.** Agents ignore "never push" lines in `CLAUDE.md` and bypass naive deny patterns with `git -C`, wrappers or `--no-verify`; permissions and hooks are locks, prose is a suggestion ([r/ClaudeCode — agent pushed anyway](https://www.reddit.com/r/ClaudeCode/comments/1x5pm53/my_agent_pushed_to_git_after_i_told_it_not_to/), [r/ClaudeCode — `git -C` bypass](https://www.reddit.com/r/ClaudeCode/comments/1x5tbps/your_deny_rule_for_git_push_doesnt_stop_git_c/), [r/ClaudeCode — stopping unauthorized commits](https://www.reddit.com/r/ClaudeCode/comments/1sqtmjf/stop_commit_without_permission/)).
-- **`.env` and secret exposure.** Unignored `.env` files slip into staging or commits when moving quickly with AI tools ([r/ClaudeAI — committing `.env`](https://www.reddit.com/r/ClaudeAI/comments/1ps32uj/just_claude_casually_wanting_to_commit_the_env/), [r/ClaudeAI — `.env` default reads](https://www.reddit.com/r/ClaudeAI/comments/1lgudw2/security_claude_code_reads_env_files_by_default/), [X @matthieunapoli](https://x.com/matthieunapoli/status/1990092916690501957)).
-- **Branch and worktree state friction.** Switching branches or cleaning up mid-session edits across agent worktrees is error-prone when juggling raw git commands ([r/ClaudeCode — worktree and branch cleanup](https://www.reddit.com/r/ClaudeCode/comments/1xmvmyk/the_scary_part_of_parallel_agents_in_worktrees_is/)).
+CLI agents are fast; review is not. These are the problems developers keep reporting, and what tinydiff does about each one.
+
+**Diffs scroll out of reach before you can read them.**
+Agents write faster than terminal scrollback, so changes get rubber-stamped or pulled into an IDE to be read properly.
+→ **Live diff rail** — keeps the current turn's hunks beside the agent, one row per change, while it works.
+Sources: [r/ClaudeAI](https://www.reddit.com/r/ClaudeAI/comments/1w1atmj/anyone_using_claude_code_in_the_terminal_how_do/) · [r/ExperiencedDevs](https://www.reddit.com/r/ExperiencedDevs/comments/1y5bh5q/how_do_you_review_code_changes_that_claude_code/) · [r/ClaudeCode](https://www.reddit.com/r/ClaudeCode/comments/1vqun37/im_new_to_claude_code_and_am_baffled_by_the_way/) · [X @jeremytwei](https://x.com/jeremytwei/status/2015886793955229705) · [X @steipete](https://x.com/steipete/status/1956465968835915897) · [X @bcherny](https://x.com/bcherny/status/2007179861115511237)
+
+**Agent rewind misses changes made through the shell.**
+Built-in `/rewind` often ignores files edited by bash commands or subagents, leaving a half-reverted working tree.
+→ **Turn rollback (`R`)** — snapshots every turn and restores the whole worktree, including shell edits, before you commit anything.
+Sources: [r/ClaudeAI — rewind and bash](https://www.reddit.com/r/ClaudeAI/comments/1u8cgpc/claude_codes_rewind_isnt_an_undo_button_it_doesnt/) · [r/ClaudeAI — what rewind tracks](https://www.reddit.com/r/ClaudeAI/comments/1xjl1ue/before_you_trust_rewind_in_claude_code_check/)
+
+**"Never push" in `CLAUDE.md` is not a lock.**
+Agents push anyway, and route around naive deny patterns with `git -C`, wrappers or `--no-verify`.
+→ **Push Lock (`L`)** — blocks agent pushes until you press `P` or unlock, and the guard sees through the same wrappers.
+Sources: [r/ClaudeCode — agent pushed anyway](https://www.reddit.com/r/ClaudeCode/comments/1x5pm53/my_agent_pushed_to_git_after_i_told_it_not_to/) · [r/ClaudeCode — `git -C` bypass](https://www.reddit.com/r/ClaudeCode/comments/1x5tbps/your_deny_rule_for_git_push_doesnt_stop_git_c/) · [r/ClaudeCode — stopping unauthorized commits](https://www.reddit.com/r/ClaudeCode/comments/1sqtmjf/stop_commit_without_permission/)
+
+**Unignored `.env` files reach staging.**
+Secrets slip into commits when agents stage quickly and nobody reads the file list.
+→ **`.env` guard** — asks before staging or committing an unignored `.env`, while letting `.env.example` and similar templates through.
+Sources: [r/ClaudeAI — committing `.env`](https://www.reddit.com/r/ClaudeAI/comments/1ps32uj/just_claude_casually_wanting_to_commit_the_env/) · [r/ClaudeAI — `.env` default reads](https://www.reddit.com/r/ClaudeAI/comments/1lgudw2/security_claude_code_reads_env_files_by_default/) · [X @matthieunapoli](https://x.com/matthieunapoli/status/1990092916690501957)
+
+**Branch and worktree cleanup interrupts the session.**
+Switching branches or tidying agent worktrees by hand is error-prone mid-review.
+→ **Branch picker (`b`)** — switches local branches and carries dirty changes with a `[y/N]` prompt instead of discarding them.
+Sources: [r/ClaudeCode — worktree and branch cleanup](https://www.reddit.com/r/ClaudeCode/comments/1xmvmyk/the_scary_part_of_parallel_agents_in_worktrees_is/)
 
 ## Install
 
@@ -62,6 +83,8 @@ Other entry points: `tinydiff open` opens the rail now, `tinydiff undo --list` s
 4. Click `Push: Locked` or press `L` to block agents from pushing on their own.
 
 ## Features
+
+The five problems above map to the sections below, in the order you meet them while working.
 
 ### Live diff rail and four review scopes
 
