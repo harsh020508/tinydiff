@@ -51,9 +51,11 @@ irm https://raw.githubusercontent.com/harsh020508/tinydiff/main/scripts/install.
 
 ```sh
 brew install harsh020508/tap/tinydiff
-npm i -g @tinydiff/cli
-cargo install tinydiff
 ```
+
+`@tinydiff/cli` and `tinydiff` on crates.io are not published in this release;
+use the script installers above or `cargo install --path .` from a checkout
+until the registry tokens are configured.
 
 ---
 
