@@ -146,31 +146,55 @@ fn window_args(window_key: &str) -> [String; 2] {
     ["--window-key".to_string(), window_key.to_string()]
 }
 
+/// `--window-key <KEY>` plus the pairing `--agent <id>`.
+///
+/// The paired agent travels with the split so the rail resolves that agent's
+/// theme on the first frame instead of waiting for a `focus.json` update.
+fn rail_args(window_key: &str, agent: Option<&str>) -> Vec<String> {
+    let mut args = window_args(window_key).to_vec();
+    if let Some(agent) = agent {
+        args.push("--agent".to_string());
+        args.push(agent.to_string());
+    }
+    args
+}
+
 /// Build the split command for `terminal`; `None` when there is no API.
 pub fn split_plan(
     terminal: TerminalKind,
     repo: &Path,
     exe: &Path,
     window_key: &str,
+    agent: Option<&str>,
 ) -> Option<SplitPlan> {
     let bin = exe.to_string_lossy().into_owned();
     let cwd = repo.to_string_lossy().into_owned();
     let key = quote_for_shell(window_key);
 
     let (program, args): (String, Vec<String>) = match terminal {
-        TerminalKind::Tmux => (
-            "tmux".to_string(),
-            vec![
-                "split-window".to_string(),
-                "-h".to_string(),
-                "-l".to_string(),
-                "38".to_string(),
-                "-d".to_string(),
-                "-c".to_string(),
-                cwd.clone(),
-                format!("{} --follow --window-key {}", quote_for_shell(&bin), key),
-            ],
-        ),
+        TerminalKind::Tmux => {
+            let agent_flag = agent
+                .map(|id| format!(" --agent {}", quote_for_shell(id)))
+                .unwrap_or_default();
+            (
+                "tmux".to_string(),
+                vec![
+                    "split-window".to_string(),
+                    "-h".to_string(),
+                    "-l".to_string(),
+                    "38".to_string(),
+                    "-d".to_string(),
+                    "-c".to_string(),
+                    cwd.clone(),
+                    format!(
+                        "{} --follow --window-key {}{}",
+                        quote_for_shell(&bin),
+                        key,
+                        agent_flag
+                    ),
+                ],
+            )
+        }
         TerminalKind::WindowsTerminal { wsl: false } => {
             let mut args = vec![
                 "-w".to_string(),
@@ -188,7 +212,7 @@ pub fn split_plan(
                 bin.clone(),
                 "--follow".to_string(),
             ];
-            args.extend(window_args(window_key));
+            args.extend(rail_args(window_key, agent));
             // Keep the user in the coding pane instead of the new rail.
             args.extend([
                 ";".to_string(),
@@ -213,7 +237,7 @@ pub fn split_plan(
                 bin.clone(),
                 "--follow".to_string(),
             ];
-            args.extend(window_args(window_key));
+            args.extend(rail_args(window_key, agent));
             args.extend([
                 ";".to_string(),
                 "move-focus".to_string(),
@@ -234,7 +258,7 @@ pub fn split_plan(
                 bin.clone(),
                 "--follow".to_string(),
             ];
-            args.extend(window_args(window_key));
+            args.extend(rail_args(window_key, agent));
             ("wezterm".to_string(), args)
         }
         TerminalKind::Zellij => {
@@ -249,7 +273,7 @@ pub fn split_plan(
                 bin.clone(),
                 "--follow".to_string(),
             ];
-            args.extend(window_args(window_key));
+            args.extend(rail_args(window_key, agent));
             ("zellij".to_string(), args)
         }
         TerminalKind::Kitty => {
@@ -262,15 +286,19 @@ pub fn split_plan(
                 bin.clone(),
                 "--follow".to_string(),
             ];
-            args.extend(window_args(window_key));
+            args.extend(rail_args(window_key, agent));
             ("kitten".to_string(), args)
         }
         TerminalKind::ITerm2 => {
+            let agent_flag = agent
+                .map(|id| format!(" --agent {}", quote_for_shell(id)))
+                .unwrap_or_default();
             let launch_cmd = format!(
-                "cd {} && {} --follow --window-key {}",
+                "cd {} && {} --follow --window-key {}{}",
                 quote_for_shell(&cwd),
                 quote_for_shell(&bin),
-                key
+                key,
+                agent_flag
             );
             let escaped = launch_cmd.replace('\\', "\\\\").replace('"', "\\\"");
             let script = format!(
@@ -354,6 +382,16 @@ pub fn check_kitty_remote() -> Result<(), String> {
 
 /// Detect the terminal and open a rail split for `repo`.
 pub fn launch(env: &EnvSnapshot, repo: &Path, window_key: &str) -> LaunchOutcome {
+    launch_paired(env, repo, window_key, None)
+}
+
+/// Open a rail split already paired with `agent`.
+pub fn launch_paired(
+    env: &EnvSnapshot,
+    repo: &Path,
+    window_key: &str,
+    agent: Option<&str>,
+) -> LaunchOutcome {
     let terminal = detect(env);
     let Ok(exe) = std::env::current_exe() else {
         return LaunchOutcome {
@@ -362,7 +400,7 @@ pub fn launch(env: &EnvSnapshot, repo: &Path, window_key: &str) -> LaunchOutcome
             error: Some("cannot resolve the tinydiff executable".to_string()),
         };
     };
-    let Some(plan) = split_plan(terminal, repo, &exe, window_key) else {
+    let Some(plan) = split_plan(terminal, repo, &exe, window_key, agent) else {
         return LaunchOutcome {
             terminal,
             spawned: false,
@@ -1013,6 +1051,288 @@ fn quote_for_shell(value: &str) -> String {
     }
 }
 
+// ---------------------------------------------------------------------------
+// `tinydiff <agent>`: one command, one separate split window
+
+/// `tinydiff claude --resume` parsed from raw argv (program name excluded).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentInvocation {
+    pub agent: &'static str,
+    pub args: Vec<String>,
+    pub here: bool,
+}
+
+/// Detect the `tinydiff <agent> [args...]` shorthand in raw argv.
+///
+/// A token that names an existing directory is a path, not an agent, so
+/// `tinydiff ./claude` and `tinydiff claude` never collide, and any token that
+/// matches a subcommand (`run`, `setup`, ...) is left to clap.
+pub fn parse_agent_invocation(argv: &[String]) -> Option<AgentInvocation> {
+    parse_agent_invocation_in(
+        argv,
+        &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    )
+}
+
+/// [`parse_agent_invocation`] with an explicit working directory, so the
+/// directory-vs-agent rule is testable without touching the process cwd.
+pub fn parse_agent_invocation_in(argv: &[String], cwd: &Path) -> Option<AgentInvocation> {
+    let mut here = false;
+    let mut index = 0;
+    while index < argv.len() {
+        match argv[index].as_str() {
+            "--here" => {
+                here = true;
+                index += 1;
+            }
+            // `--help`, `--version`, `--theme <x>`: keep clap in charge.
+            token if token.starts_with('-') => return None,
+            _ => break,
+        }
+    }
+    let token = argv.get(index)?;
+    // A real directory is a path, not an agent (`tinydiff ./claude`).
+    let candidate = Path::new(token);
+    let resolved = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        cwd.join(candidate)
+    };
+    if resolved.is_dir() {
+        return None;
+    }
+    let agent = crate::agents::resolve_alias(token)?;
+    let mut args: Vec<String> = argv[index + 1..].to_vec();
+    if args.first().is_some_and(|arg| arg == "--") {
+        args.remove(0);
+    }
+    Some(AgentInvocation { agent, args, here })
+}
+
+/// A detached terminal window that runs one command line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowPlan {
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+}
+
+/// The command a new window runs: `tinydiff run --here -- <agent> [args...]`.
+pub fn here_command(exe: &Path, agent_program: &str, agent_args: &[String]) -> Vec<String> {
+    let mut command = vec![
+        exe.to_string_lossy().into_owned(),
+        "run".to_string(),
+        "--here".to_string(),
+        "--".to_string(),
+        agent_program.to_string(),
+    ];
+    command.extend(agent_args.iter().cloned());
+    command
+}
+
+fn ps_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
+/// PowerShell `-Command` payload for the inner command line.
+///
+/// `&` is required so a quoted executable path is invoked instead of being
+/// echoed as a string (this survives paths containing spaces).
+pub fn powershell_command(exe: &Path, agent_program: &str, agent_args: &[String]) -> String {
+    let mut parts = here_command(exe, agent_program, agent_args).into_iter();
+    let exe_part = parts.next().unwrap_or_default();
+    let rest: Vec<String> = parts.map(|part| ps_quote(&part)).collect();
+    let mut command = format!("& {}", ps_quote(&exe_part));
+    if !rest.is_empty() {
+        command.push(' ');
+        command.push_str(&rest.join(" "));
+    }
+    command
+}
+
+fn sh_join(parts: &[String]) -> String {
+    parts
+        .iter()
+        .map(|part| quote_for_shell(part))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// New window running the paired agent plus its rail, or `None` when this
+/// terminal has no way to open one.
+///
+/// Windows always goes through a fresh Windows Terminal window (`wt -w new`),
+/// which is the one pattern that cannot recurse: the new window has its own
+/// `WT_SESSION`, and the `tinydiff run --here` inside it does the split.
+pub fn agent_window_plan_with(
+    terminal: TerminalKind,
+    cwd: &Path,
+    exe: &Path,
+    agent_program: &str,
+    agent_args: &[String],
+    available: &dyn Fn(&str) -> bool,
+) -> Option<WindowPlan> {
+    let cwd_text = cwd.to_string_lossy().into_owned();
+    let inner = here_command(exe, agent_program, agent_args);
+
+    if cfg!(windows) {
+        let script = powershell_command(exe, agent_program, agent_args);
+        if available("wt") {
+            return Some(WindowPlan {
+                program: "wt".to_string(),
+                args: vec![
+                    "-w".to_string(),
+                    "new".to_string(),
+                    "-d".to_string(),
+                    cwd_text,
+                    "powershell".to_string(),
+                    "-NoExit".to_string(),
+                    "-Command".to_string(),
+                    script,
+                ],
+                cwd: cwd.to_path_buf(),
+            });
+        }
+        if available("powershell") {
+            return Some(WindowPlan {
+                program: "cmd.exe".to_string(),
+                args: vec![
+                    "/c".to_string(),
+                    "start".to_string(),
+                    "tinydiff".to_string(),
+                    "powershell".to_string(),
+                    "-NoExit".to_string(),
+                    "-Command".to_string(),
+                    script,
+                ],
+                cwd: cwd.to_path_buf(),
+            });
+        }
+        return None;
+    }
+
+    let plan = |program: &str, args: Vec<String>| WindowPlan {
+        program: program.to_string(),
+        args,
+        cwd: cwd.to_path_buf(),
+    };
+
+    match terminal {
+        TerminalKind::Tmux => Some(plan(
+            "tmux",
+            vec![
+                "new-window".to_string(),
+                "-c".to_string(),
+                cwd_text,
+                "-n".to_string(),
+                "tinydiff".to_string(),
+                sh_join(&inner),
+            ],
+        )),
+        TerminalKind::Zellij => {
+            let mut args = vec![
+                "action".to_string(),
+                "new-tab".to_string(),
+                "--cwd".to_string(),
+                cwd_text,
+                "--".to_string(),
+            ];
+            args.extend(inner);
+            Some(plan("zellij", args))
+        }
+        TerminalKind::WezTerm => {
+            let mut args = vec![
+                "start".to_string(),
+                "--cwd".to_string(),
+                cwd_text,
+                "--".to_string(),
+            ];
+            args.extend(inner);
+            Some(plan("wezterm", args))
+        }
+        TerminalKind::Kitty => {
+            let mut args = vec!["--directory".to_string(), cwd_text];
+            args.extend(inner);
+            Some(plan("kitty", args))
+        }
+        TerminalKind::Ghostty => {
+            let mut args = vec![format!("--working-directory={cwd_text}"), "-e".to_string()];
+            args.extend(inner);
+            Some(plan("ghostty", args))
+        }
+        TerminalKind::Alacritty => {
+            let mut args = vec![
+                "--working-directory".to_string(),
+                cwd_text,
+                "-e".to_string(),
+            ];
+            args.extend(inner);
+            Some(plan("alacritty", args))
+        }
+        TerminalKind::ITerm2 => {
+            let command = sh_join(&inner).replace('\\', "\\\\").replace('"', "\\\"");
+            let script = format!(
+                "tell application \"iTerm2\"\n\
+                   create window with default profile command \"{command}\"\n\
+                 end tell"
+            );
+            available("osascript").then(|| plan("osascript", vec!["-e".to_string(), script]))
+        }
+        TerminalKind::AppleTerminal => {
+            let command = sh_join(&inner).replace('\\', "\\\\").replace('"', "\\\"");
+            let script = format!(
+                "tell application \"Terminal\"\n\
+                   activate\n\
+                   do script \"{command}\"\n\
+                 end tell"
+            );
+            available("osascript").then(|| plan("osascript", vec!["-e".to_string(), script]))
+        }
+        TerminalKind::WindowsTerminal { .. } => None,
+        TerminalKind::VsCode | TerminalKind::Unsupported => None,
+    }
+}
+
+/// Spawn a detached window without inheriting any descriptor.
+pub fn spawn_window(plan: &WindowPlan) -> io::Result<()> {
+    let mut command = Command::new(&plan.program);
+    command
+        .args(&plan.args)
+        .current_dir(&plan.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        command.creation_flags(0x0000_0008 | 0x0000_0200);
+    }
+
+    command.spawn()?;
+    Ok(())
+}
+
+/// Open one separate window holding `agent` plus its rail.
+pub fn spawn_agent_window(
+    env: &EnvSnapshot,
+    cwd: &Path,
+    agent_program: &str,
+    agent_args: &[String],
+) -> Result<WindowPlan, String> {
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("cannot resolve the tinydiff executable: {error}"))?;
+    let terminal = detect(env);
+    let path = env.get("PATH");
+    let plan = agent_window_plan_with(terminal, cwd, &exe, agent_program, agent_args, &|name| {
+        crate::agents::find_program(name, path).is_some()
+    })
+    .ok_or_else(|| format!("{} cannot open a separate window", terminal.label()))?;
+    spawn_window(&plan).map_err(|error| format!("cannot open {}: {error}", plan.program))?;
+    Ok(plan)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1027,6 +1347,7 @@ mod tests {
             Path::new("/tmp/app"),
             Path::new("/usr/local/bin/tinydiff"),
             KEY,
+            None,
         )
     }
 

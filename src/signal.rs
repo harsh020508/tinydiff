@@ -239,7 +239,13 @@ pub fn execute(request: &SignalRequest) -> SignalOutcome {
         return outcome(protocol, SignalAction::RailAlive, Some(repo), started, None);
     }
 
-    let launched = launcher::launch(&request.env, &repo, &session.window_key);
+    // Pair the split with this agent so the rail loads its theme immediately.
+    let launched = launcher::launch_paired(
+        &request.env,
+        &repo,
+        &session.window_key,
+        Some(&request.agent),
+    );
     if launched.spawned {
         // Grace window so a second hook in the same burst does not split again
         // before the rail registers its own PID.

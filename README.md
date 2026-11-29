@@ -8,7 +8,7 @@ A slim, always-on terminal git diff rail that opens alongside CLI coding agents 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-6e7681?style=flat)](#install)
 
-[Why tinydiff](#why-tinydiff) · [Install](#install) · [Features](#features) · [Themes](#themes) · [Keybindings](#keybindings) · [Agents & Terminals](#supported-agents-and-terminals) · [Under the hood](#under-the-hood)
+[Why tinydiff](#why-tinydiff) · [Install](#install) · [Quick start](#quick-start) · [Features](#features) · [Themes](#themes) · [Keybindings](#keybindings) · [Agents & Terminals](#supported-agents-and-terminals) · [Under the hood](#under-the-hood)
 
 <!-- Drop recorded demo clip here once captured via `vhs assets/demo.tape` -->
 ![tinydiff side-by-side preview](assets/hero-preview.png)
@@ -33,6 +33,8 @@ I hit a few of these walls myself while using CLI coding agents, and kept seeing
 
 ## Install
 
+Install the binary, then jump straight to [Quick start](#quick-start) — there is nothing else to configure.
+
 **macOS / Linux**
 
 ```sh
@@ -48,22 +50,47 @@ irm https://raw.githubusercontent.com/harsh020508/tinydiff/main/scripts/install.
 **Package managers** (`cargo` requires Rust `1.88+`)
 
 ```sh
-brew install harsh020508/tap/tinydiff && tinydiff setup
-npm i -g @tinydiff/cli && tinydiff setup
-cargo install tinydiff && tinydiff setup
+brew install harsh020508/tap/tinydiff
+npm i -g @tinydiff/cli
+cargo install tinydiff
 ```
 
-`tinydiff setup` wires hooks for every coding agent it detects (`--all` installs every adapter). Want to try it without modifying any agent config?
+---
+
+## Quick start
+
+One command opens a single new terminal window with your agent on the left and the rail on the right. No `tinydiff setup`, no config file, no prompt rules:
 
 ```sh
-tinydiff run -- claude
+tinydiff claude
+tinydiff opencode
+tinydiff codex
+tinydiff gemini
 ```
 
-`tinydiff run` opens the rail alongside your agent and injects a temporary `PATH` git shim that enforces Push Lock for that session. Other useful commands: `tinydiff open`, `tinydiff undo --list`, `tinydiff doctor`, and `tinydiff uninstall`.
+Every supported agent works the same way — `qwen`, `copilot`, `cursor`, `droid`, `cline` — and trailing arguments are forwarded to the agent (`tinydiff claude --resume`).
+
+Already sitting in the pane you want to keep? Split it in place instead:
+
+```sh
+tinydiff --here opencode
+```
+
+The rail reads that agent's own theme on the first frame, guards unignored `.env` files, and enforces Push Lock for the session. It also injects a temporary `PATH` git shim while the agent runs, then removes it when the agent exits.
+
+Wrapping a command that has no adapter still works:
+
+```sh
+tinydiff run -- <cmd>
+```
+
+### Optional: auto-open without the prefix
+
+`tinydiff setup` is only needed if you want the rail to appear when you run `claude` or `opencode` directly instead of typing `tinydiff` in front, or if you want permanent `PreToolUse` / `BeforeTool` hooks. It wires hooks for every coding agent it detects (`--all` installs every adapter).
 
 ### Everyday flow
 
-1. **Start your agent** — the rail opens beside it and updates live as files change.
+1. **Start your agent** — `tinydiff <agent>` opens the window; the rail follows the turn live as files change.
 2. **Review hunks** — scroll (`↑`/`↓`) or click: `a` keeps a hunk, `x` reverts it, `u` restores it, `m` → `S` sends review notes back to the agent, and `R` rolls back the full turn.
 3. **Commit & push** — `g` opens the commit prompt (`Tab` accepts the offline suggestion); `P` → `y` pushes cleanly.
 4. **Lock pushes** — press `L` or click the `Push: Locked` pill in row two to keep agents from pushing mid-task.
@@ -177,12 +204,13 @@ Press `b` to open an inline numbered picker of local branches. Clean working tre
 ### CLI reference
 
 ```sh
-tinydiff [PATH] [--all] [--width COLS] [--follow] [--theme THEME] [--window-key KEY]
+tinydiff [PATH] [--all] [--width COLS] [--follow] [--theme THEME] [--agent ID] [--window-key KEY]
+tinydiff <AGENT> [ARGS...] [--here]
+tinydiff run [--here] [--] CMD...
 tinydiff setup [AGENT...] [--agents IDS] [--all]
 tinydiff uninstall [AGENT...]
 tinydiff doctor
 tinydiff theme [--explain] [--agent AGENT] [PATH]
-tinydiff run -- CMD...
 tinydiff open [PATH]
 tinydiff guard push --agent AGENT [--command CMD]
 tinydiff undo [--list] [--restore ID]
@@ -236,7 +264,7 @@ tinydiff signal --agent AGENT --event EVENT [--dry-run]
 - **Pure Git CLI plumbing:** No `libgit2`, no `syntect`, no bundled syntax database.
 - **Non-blocking worker:** Git commands run off the UI thread with `GIT_TERMINAL_PROMPT=0` so missing credentials never freeze the rail.
 - **Lean single binary:** Stripped release binary measures **1.76 MB** (Rust `1.88+`).
-- **Verified cross-platform:** **225** Rust tests and **5** npm launcher tests pass across Ubuntu, macOS, Windows, and MSRV `1.88`.
+- **Verified cross-platform:** **236** Rust tests and **5** npm launcher tests pass across Ubuntu, macOS, Windows, and MSRV `1.88`.
 
 ## Diagnostics
 

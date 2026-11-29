@@ -23,7 +23,15 @@ use tinydiff::signal::{self, SignalRequest};
 #[command(
     name = "tinydiff",
     version,
-    about = "Narrow live diff rail for terminal coding agents"
+    bin_name = "tinydiff",
+    about = "Narrow live diff rail for terminal coding agents",
+    before_help = "Quick start (no setup needed):\n  \
+        tinydiff claude      open one window with your agent + the rail\n  \
+        tinydiff opencode\n  \
+        tinydiff codex\n  \
+        tinydiff gemini\n\n  \
+        tinydiff --here claude   split inside this terminal instead\n\n\
+        Commands: setup, open, run, doctor, theme, guard, undo, signal, uninstall"
 )]
 struct Cli {
     /// Repository path (defaults to the current directory)
@@ -49,6 +57,10 @@ struct Cli {
     /// Override the resolved theme (`auto`, `terminal`, or a preset name)
     #[arg(long, value_name = "THEME")]
     theme: Option<String>,
+
+    /// Agent id to pair with, so the rail loads that agent's theme on frame 1
+    #[arg(long, value_name = "AGENT")]
+    agent: Option<String>,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -89,8 +101,16 @@ enum Command {
     },
     /// Universal wrapper: launch any CLI agent with zero hooks (`tinydiff run -- <cmd>`)
     Run {
-        /// Agent command and arguments after `--`
-        #[arg(last = true, required = true, value_name = "CMD")]
+        /// Split inside this terminal instead of opening a separate window
+        #[arg(long)]
+        here: bool,
+        /// Agent command and arguments (`--` is optional)
+        #[arg(
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            required = true,
+            value_name = "CMD"
+        )]
         command: Vec<String>,
     },
     /// Open the rail now in this repository (clears any `q` dismissal)
@@ -272,11 +292,58 @@ fn run_undo(list: bool, restore: Option<String>) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    // `tinydiff claude --resume` must forward every trailing argument verbatim,
+    // so the agent shorthand is recognised before clap sees it. Anything that
+    // is not an agent name (a subcommand, a flag, a real directory) falls
+    // through to the normal parser untouched.
+    let mut argv: Vec<String> = std::env::args().collect();
+    if argv.len() > 1 {
+        let rest = argv.split_off(1);
+        if let Some(invocation) = tinydiff::launcher::parse_agent_invocation(&rest) {
+            return launch_agent(&invocation);
+        }
+    }
+
     let cli = Cli::parse();
     match cli.command {
         Some(command) => run_command(command),
         None => run_rail(cli),
     }
+}
+
+/// `tinydiff <agent>`: one window with the agent on the left and the rail on
+/// the right. `--here` (and any terminal without a window API) splits inside
+/// the current terminal instead.
+fn launch_agent(invocation: &tinydiff::launcher::AgentInvocation) -> ExitCode {
+    let env = EnvSnapshot::from_process();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let Some(program) = agents::program_for(invocation.agent, &env) else {
+        eprintln!(
+            "tinydiff: `{}` is a shell-level pairing with no binary to start",
+            invocation.agent
+        );
+        return ExitCode::FAILURE;
+    };
+
+    if !invocation.here {
+        match tinydiff::launcher::spawn_agent_window(&env, &cwd, &program, &invocation.args) {
+            Ok(plan) => {
+                eprintln!(
+                    "tinydiff: opened a new {} window for {}",
+                    plan.program,
+                    agents::alias_for(invocation.agent)
+                );
+                return ExitCode::SUCCESS;
+            }
+            Err(reason) => {
+                eprintln!("tinydiff: {reason}; splitting this terminal instead");
+            }
+        }
+    }
+
+    let mut command = vec![program];
+    command.extend(invocation.args.iter().cloned());
+    run_wrapped_agent(&command, &env)
 }
 
 fn run_command(command: Command) -> ExitCode {
@@ -397,11 +464,20 @@ fn run_command(command: Command) -> ExitCode {
                 .map(|r| r.root().to_path_buf())
                 .unwrap_or(start);
             let session = Session::from_env(&env, None);
-            let focus_agent = agent.or_else(|| {
-                session::read_focus(&session)
-                    .or_else(|| session::read_default_focus(&session))
-                    .map(|f| f.agent)
-            });
+            // Same precedence as the rail: `--agent`, then the launcher env
+            // var, then this window's `focus.json`. A stale id that no adapter
+            // recognises (a program name) is ignored instead of masquerading
+            // as an agent with no theme and no watches.
+            let focus_agent = agent
+                .or_else(|| std::env::var("TINYDIFF_AGENT").ok())
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .or_else(|| {
+                    session::read_focus(&session)
+                        .or_else(|| session::read_default_focus(&session))
+                        .map(|f| f.agent)
+                        .filter(|value| agents::resolve_alias(value).is_some())
+                });
             let terminal = tinydiff::terminal_colors::detect(&env);
             let resolved = tinydiff::theme::resolve_with_terminal(
                 focus_agent.as_deref(),
@@ -452,7 +528,7 @@ fn run_command(command: Command) -> ExitCode {
             ExitCode::SUCCESS
         }
         Command::Open { path } => run_open(path),
-        Command::Run { command } => run_wrapped_agent(&command, &env),
+        Command::Run { command, .. } => run_wrapped_agent(&command, &env),
     }
 }
 
@@ -464,6 +540,7 @@ fn run_open(path: Option<PathBuf>) -> ExitCode {
         follow: false,
         window_key: None,
         theme: None,
+        agent: None,
         command: None,
     })
 }
@@ -507,18 +584,27 @@ fn print_setup_ready(ctx: &AdapterContext, env: &EnvSnapshot, hooked: usize, hea
         );
     }
     println!("tinydiff: reload: {}", shell_reload_command(env));
+    println!("tinydiff: zero-config: `tinydiff opencode` — one window, agent + rail");
 }
 
 fn run_wrapped_agent(command: &[String], env: &EnvSnapshot) -> ExitCode {
     let Some(program) = command.first() else {
         return ExitCode::FAILURE;
     };
-    let agent = std::path::Path::new(program)
+    // A recognised agent keeps its canonical id (so the rail resolves its
+    // theme); any other command is "shell". Never persist a program name such
+    // as `echo` as the paired agent: that poisoned `focus.json` and made every
+    // later rail fall back to the default palette with no theme watches.
+    let stem = std::path::Path::new(program)
         .file_stem()
         .and_then(|s| s.to_str())
         .map(|s| s.to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "agent".to_string());
+        .unwrap_or_default();
+    let agent = agents::resolve_alias(&stem).unwrap_or("shell");
+
+    // The rail inherits this: it resolves the agent's theme on frame 1 even
+    // when no `focus.json` has been written for this window yet.
+    std::env::set_var("TINYDIFF_AGENT", agent);
     let base_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let cwd = command[1..]
         .iter()
@@ -528,7 +614,7 @@ fn run_wrapped_agent(command: &[String], env: &EnvSnapshot) -> ExitCode {
         .unwrap_or(base_cwd);
 
     let launch = signal::execute(&SignalRequest {
-        agent: agent.clone(),
+        agent: agent.to_string(),
         event: SignalEvent::Launch,
         cwd: cwd.clone(),
         stdin: String::new(),
@@ -582,7 +668,7 @@ fn run_wrapped_agent(command: &[String], env: &EnvSnapshot) -> ExitCode {
     drop(shim);
 
     let _ = signal::execute(&SignalRequest {
-        agent,
+        agent: agent.to_string(),
         event: SignalEvent::End,
         cwd,
         stdin: String::new(),
@@ -668,6 +754,7 @@ fn run_rail(cli: Cli) -> ExitCode {
             session: Some(session.clone()),
             follow: cli.follow,
             theme: cli.theme,
+            agent: cli.agent,
         },
     );
     let _ = session::register_rail(&session, &root.to_string_lossy());

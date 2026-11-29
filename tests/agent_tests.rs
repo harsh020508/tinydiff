@@ -527,6 +527,7 @@ fn split_panes_share_focus_and_lock_files_via_explicit_key() {
         &home,
         Path::new("/opt/tinydiff/bin/tinydiff"),
         "pane-shared",
+        None,
     )
     .expect("wt split plan");
     assert!(
