@@ -522,13 +522,23 @@ impl Repo {
         })
     }
 
-    /// Push the current branch without `--force`, allowing our own hook through.
+    /// Push the current branch without `--force`.
+    ///
+    /// When Push Lock is ON this mints a one-time nonce, passes
+    /// `TINYDIFF_PUSH_TOKEN` only to this child, and removes the allow file via
+    /// a drop guard on success, failure and panic.
     pub fn push_current(&self) -> Result<String, GitError> {
         let target = self.push_preview()?;
         let refspec = format!("HEAD:refs/heads/{}", target.branch);
+        let token = crate::push_lock::begin_owned_push(self.root())
+            .map_err(|error| GitError::Message(format!("Push Lock: {error}")))?;
         let mut command = self.command(&["push", "--porcelain", &target.remote, &refspec]);
-        command.env("TINYDIFF_ALLOW_PUSH", "1");
+        if let Some(token) = &token {
+            command.env(crate::push_lock::TOKEN_ENV, token.nonce());
+        }
         let output = command.output().map_err(GitError::Spawn)?;
+        // Drop before evaluating the result: no code path may leak the file.
+        drop(token);
         if !output.status.success() {
             return Err(GitError::Message(friendly_stderr(
                 &String::from_utf8_lossy(&output.stderr),

@@ -6,6 +6,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+#[cfg(unix)]
+use tinydiff::git::Repo;
+#[cfg(unix)]
+use tinydiff::push_lock::ALLOW_FILE;
 use tinydiff::push_lock::{
     git_dir, is_push_locked, marker_path, set_push_lock, uninstall, HookStatus, BLOCK_REASON,
     FENCE_END, FENCE_START, LOCK_FILE,
@@ -153,11 +157,78 @@ fn guard_command_blocks_agent_pushes_and_exits_two() {
         r#"{"tool_name":"Bash","tool_input":{"command":"git status"}}"#,
     );
     assert_eq!(status.status.code(), Some(0));
+
+    // Token/env tampering is always blocked while locked.
+    let tampered = guard(
+        exe,
+        root,
+        r#"{"tool_name":"Bash","tool_input":{"command":"TINYDIFF_PUSH_TOKEN=x git status"}}"#,
+    );
+    assert_eq!(tampered.status.code(), Some(2));
+}
+
+#[test]
+fn guard_parser_blocks_wrappers_shells_and_aliases() {
+    let fixture = support::repo("guard-parser");
+    let root = fixture.path();
+    let exe = env!("CARGO_BIN_EXE_tinydiff");
+    support::git_ok(root, &["config", "alias.p", "push"]);
+    set_push_lock(root, true).unwrap();
+
+    for command in [
+        "git push",
+        "bash -c \"git push\"",
+        "sh -c 'cd . && git push'",
+        "eval \"git push\"",
+        "env git push",
+        "env -i FOO=bar git push",
+        "command git push",
+        "sudo -u root git push",
+        "time git push",
+        "xargs -n 1 git push",
+        "/usr/bin/git push",
+        "FOO=1 git push",
+        "python -c \"os.system('git push')\"",
+        "git p",
+        "git submodule foreach git push",
+    ] {
+        let payload = serde_json::json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": command },
+            "cwd": root,
+        })
+        .to_string();
+        let blocked = guard(exe, root, &payload);
+        assert_eq!(blocked.status.code(), Some(2), "should block: {command}");
+    }
+
+    for command in ["git stash push", "git push-ish", "git status", "git pull"] {
+        let payload = serde_json::json!({
+            "tool_name": "Bash",
+            "tool_input": { "command": command },
+            "cwd": root,
+        })
+        .to_string();
+        let allowed = guard(exe, root, &payload);
+        assert_eq!(allowed.status.code(), Some(0), "should allow: {command}");
+    }
 }
 
 #[cfg(unix)]
 #[test]
-fn prepush_hook_blocks_raw_push_but_allows_confirmed_rail_push() {
+fn unlocking_removes_an_empty_managed_hook_file() {
+    let fixture = support::repo("empty-hook");
+    let root = fixture.path();
+    set_push_lock(root, true).unwrap();
+    let hook = resolved_git_dir(root).join("hooks/pre-push");
+    assert!(hook.exists());
+    set_push_lock(root, false).unwrap();
+    assert!(!hook.exists(), "no empty pre-push hook is left behind");
+}
+
+#[cfg(unix)]
+#[test]
+fn prepush_hook_blocks_bypasses_and_only_the_rail_mints_a_token() {
     let fixture = support::repo("hook-push");
     let remote = support::bare_repo("hook-push-remote");
     let root = fixture.path();
@@ -165,28 +236,48 @@ fn prepush_hook_blocks_raw_push_but_allows_confirmed_rail_push() {
     support::write(root, "feature.txt", "feature\n");
     support::commit_all(root, "Add feature");
     set_push_lock(root, true).unwrap();
+    let allow = resolved_git_dir(root).join(ALLOW_FILE);
+    let push = |env: &[(&str, &str)]| {
+        let mut command = Command::new("git");
+        command
+            .current_dir(root)
+            .env_remove("TINYDIFF_PUSH_TOKEN")
+            .env_remove("TINYDIFF_ALLOW_PUSH")
+            .args(["push", "--porcelain", "origin", "HEAD:refs/heads/main"]);
+        for (key, value) in env {
+            command.env(key, value);
+        }
+        command.output().expect("git push")
+    };
 
-    let blocked = Command::new("git")
-        .current_dir(root)
-        .env_remove("TINYDIFF_ALLOW_PUSH")
-        .args(["push", "--porcelain", "origin", "HEAD:refs/heads/main"])
-        .output()
-        .expect("git push");
+    let blocked = push(&[]);
     assert!(!blocked.status.success());
     let stderr = String::from_utf8_lossy(&blocked.stderr);
     assert!(stderr.contains("push blocked by Push Lock"), "{stderr}");
 
-    let allowed = Command::new("git")
-        .current_dir(root)
-        .env("TINYDIFF_ALLOW_PUSH", "1")
-        .args(["push", "--porcelain", "origin", "HEAD:refs/heads/main"])
-        .output()
-        .expect("git push");
+    let legacy = push(&[("TINYDIFF_ALLOW_PUSH", "1")]);
+    assert!(!legacy.status.success(), "legacy env must be rejected");
+    assert!(String::from_utf8_lossy(&legacy.stderr).contains("escape hatch was removed"));
+
+    let forged = push(&[("TINYDIFF_PUSH_TOKEN", "deadbeef")]);
+    assert!(!forged.status.success(), "a forged token must be rejected");
+
+    support::git_ok(root, &["config", "user.email", "test@example.com"]);
+    std::fs::write(&allow, "stale-token\t0\n").unwrap();
+    let stale = push(&[("TINYDIFF_PUSH_TOKEN", "stale-token")]);
     assert!(
-        allowed.status.success(),
-        "{:?}",
-        String::from_utf8_lossy(&allowed.stderr)
+        !stale.status.success(),
+        "an expired allow file must be rejected"
     );
+    assert!(allow.exists(), "a rejected push must not consume the file");
+    let _ = std::fs::remove_file(&allow);
+
+    let repo = Repo::open(root).expect("repo");
+    assert_eq!(
+        repo.push_current().expect("rail push"),
+        "Pushed to origin/main"
+    );
+    assert!(!allow.exists(), "the drop guard must remove the allow file");
     assert_eq!(
         support::remote_head(&remote.path, "main"),
         support::head_full(root)

@@ -8,8 +8,19 @@
 use std::fmt;
 use std::fs;
 use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::git::{FileChange, FileStatus, GitError, LineKind, Repo};
+
+/// Journal directory under `<git_dir>/tinydiff/undo`.
+const JOURNAL_DIR: &str = "tinydiff/undo";
+/// Newest journal entries kept on disk.
+const JOURNAL_MAX: usize = 50;
+/// Journal entries older than this many days are pruned.
+const JOURNAL_MAX_AGE_MS: u128 = 7 * 24 * 60 * 60 * 1000;
+static JOURNAL_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// A hunk that was successfully applied to the index or the worktree.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,6 +91,15 @@ pub enum PatchError {
     PartialUntracked {
         path: String,
     },
+    /// The file changed on disk after the diff was captured; the revert was
+    /// skipped without touching the worktree.
+    StaleHunk {
+        path: String,
+    },
+    /// No persisted journal entry matches the requested id.
+    JournalMissing {
+        id: String,
+    },
 }
 
 impl fmt::Display for PatchError {
@@ -96,6 +116,12 @@ impl fmt::Display for PatchError {
             PatchError::PartialUntracked { path } => {
                 write!(f, "refusing to revert {path}: only part of it is shown")
             }
+            PatchError::StaleHunk { path } => {
+                write!(f, "{path} changed, refreshed (revert skipped)")
+            }
+            PatchError::JournalMissing { id } => {
+                write!(f, "no undo journal entry `{id}`")
+            }
         }
     }
 }
@@ -107,7 +133,9 @@ impl std::error::Error for PatchError {
             PatchError::Io(err) => Some(err),
             PatchError::MissingHunk { .. }
             | PatchError::IncompleteDiff(_)
-            | PatchError::PartialUntracked { .. } => None,
+            | PatchError::PartialUntracked { .. }
+            | PatchError::StaleHunk { .. }
+            | PatchError::JournalMissing { .. } => None,
         }
     }
 }
@@ -210,11 +238,28 @@ pub fn revert_hunk(
         ensure_full_new_file(repo, change, index)?;
     }
     let patch = hunk_patch(change, index)?;
-    repo.git_with_stdin(&["apply", "-R", "--unidiff-zero", "-"], patch.as_bytes())?;
-    undo.push(UndoAction {
+    // Re-diff this single file through `git apply -R --check`: it replays the
+    // captured pre-image against the current worktree, so a hunk whose context
+    // changed underneath the rail is rejected before anything is written.
+    if repo
+        .git_with_stdin(
+            &["apply", "-R", "--check", "--unidiff-zero", "-"],
+            patch.as_bytes(),
+        )
+        .is_err()
+    {
+        return Err(PatchError::StaleHunk {
+            path: change.path.clone(),
+        });
+    }
+    let action = UndoAction {
         path: change.path.clone(),
         patch: patch.clone(),
-    });
+    };
+    // Persist before the write so a crash mid-revert is still recoverable.
+    record_revert(repo, &action)?;
+    repo.git_with_stdin(&["apply", "-R", "--unidiff-zero", "-"], patch.as_bytes())?;
+    undo.push(action);
     Ok(AppliedHunk {
         path: change.path.clone(),
         hunk_index: index,
@@ -271,6 +316,167 @@ pub fn undo_last(repo: &Repo, undo: &mut UndoStack) -> Result<Option<UndoAction>
         Err(err) => {
             undo.actions.push(action);
             Err(PatchError::Git(err))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Persistent revert journal (`<git_dir>/tinydiff/undo`)
+
+/// One persisted revert that can be restored in a later session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JournalEntry {
+    pub id: String,
+    pub path: String,
+    pub created_ms: u128,
+    pub restored: bool,
+}
+
+fn now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0)
+}
+
+fn journal_dir(repo: &Repo) -> Result<PathBuf, PatchError> {
+    let git_dir = crate::push_lock::git_dir(repo.root())
+        .map_err(|error| io::Error::other(format!("cannot resolve the undo journal: {error}")))?;
+    Ok(git_dir.join(JOURNAL_DIR))
+}
+
+fn private(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+fn journal_body(action: &UndoAction, created_ms: u128, restored: bool) -> String {
+    let path = serde_json::to_string(&action.path).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        "{{\"path\":{path},\"created_ms\":{created_ms},\"restored\":{restored}}}\n{}",
+        action.patch
+    )
+}
+
+fn parse_journal(id: &str, text: &str) -> Option<(JournalEntry, String)> {
+    let (header, patch) = text.split_once('\n')?;
+    let value: serde_json::Value = serde_json::from_str(header).ok()?;
+    let entry = JournalEntry {
+        id: id.to_string(),
+        path: value.get("path")?.as_str()?.to_string(),
+        created_ms: value.get("created_ms")?.as_u64()? as u128,
+        restored: value.get("restored")?.as_bool()?,
+    };
+    Some((entry, patch.to_string()))
+}
+
+/// Persist `action` before it is applied. Returns the journal path.
+pub fn record_revert(repo: &Repo, action: &UndoAction) -> Result<PathBuf, PatchError> {
+    let dir = journal_dir(repo)?;
+    fs::create_dir_all(&dir)?;
+    let seq = JOURNAL_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!("{}-{:04}.patch", now_ms(), seq));
+    fs::write(&path, journal_body(action, now_ms(), false))?;
+    private(&path);
+    prune_journal(repo);
+    Ok(path)
+}
+
+/// Journal entries, newest first.
+pub fn journal_entries(repo: &Repo) -> Vec<JournalEntry> {
+    let Ok(dir) = journal_dir(repo) else {
+        return Vec::new();
+    };
+    let Ok(read_dir) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<JournalEntry> = read_dir
+        .filter_map(Result::ok)
+        .filter_map(|item| {
+            let name = item.file_name().to_string_lossy().into_owned();
+            let id = name.strip_suffix(".patch")?.to_string();
+            let text = fs::read_to_string(item.path()).ok()?;
+            parse_journal(&id, &text).map(|(entry, _)| entry)
+        })
+        .collect();
+    entries.sort_by(|a, b| b.id.cmp(&a.id));
+    entries
+}
+
+/// Number of journal entries that have not been restored yet.
+pub fn journal_len(repo: &Repo) -> usize {
+    journal_entries(repo)
+        .iter()
+        .filter(|entry| !entry.restored)
+        .count()
+}
+
+fn restore_entry(repo: &Repo, id: &str) -> Result<UndoAction, PatchError> {
+    let dir = journal_dir(repo)?;
+    let path = dir.join(format!("{id}.patch"));
+    let text =
+        fs::read_to_string(&path).map_err(|_| PatchError::JournalMissing { id: id.to_string() })?;
+    let (entry, patch) = parse_journal(id, &text)
+        .ok_or_else(|| PatchError::JournalMissing { id: id.to_string() })?;
+    if entry.restored {
+        return Err(PatchError::JournalMissing { id: id.to_string() });
+    }
+    let action = UndoAction {
+        path: entry.path,
+        patch,
+    };
+    repo.git_with_stdin(&["apply", "--unidiff-zero", "-"], action.patch.as_bytes())?;
+    fs::write(&path, journal_body(&action, entry.created_ms, true))?;
+    private(&path);
+    Ok(action)
+}
+
+/// Restore the newest journal entry that has not been consumed yet.
+pub fn restore_latest_journal(repo: &Repo) -> Result<Option<UndoAction>, PatchError> {
+    let Some(entry) = journal_entries(repo)
+        .into_iter()
+        .find(|entry| !entry.restored)
+    else {
+        return Ok(None);
+    };
+    restore_entry(repo, &entry.id).map(Some)
+}
+
+/// Restore one journal entry by id (`tinydiff undo --restore <id>`).
+pub fn restore_journal(repo: &Repo, id: &str) -> Result<UndoAction, PatchError> {
+    restore_entry(repo, id)
+}
+
+fn prune_journal(repo: &Repo) {
+    let Ok(dir) = journal_dir(repo) else {
+        return;
+    };
+    let Ok(read_dir) = fs::read_dir(&dir) else {
+        return;
+    };
+    let now = now_ms();
+    let mut files: Vec<(String, u128, PathBuf)> = read_dir
+        .filter_map(Result::ok)
+        .filter_map(|item| {
+            let name = item.file_name().to_string_lossy().into_owned();
+            name.strip_suffix(".patch")?;
+            let text = fs::read_to_string(item.path()).ok()?;
+            let (entry, _) = parse_journal(name.strip_suffix(".patch")?, &text)?;
+            Some((entry.id, entry.created_ms, item.path()))
+        })
+        .collect();
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    for (index, (_, created_ms, path)) in files.iter().enumerate() {
+        let too_old = now.saturating_sub(*created_ms) > JOURNAL_MAX_AGE_MS;
+        if index >= JOURNAL_MAX || too_old {
+            let _ = fs::remove_file(path);
         }
     }
 }

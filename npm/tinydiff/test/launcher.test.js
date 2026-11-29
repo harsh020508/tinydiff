@@ -18,6 +18,7 @@ const PACKAGES = {
   'darwin-x64': '@tinydiff/darwin-x64',
   'linux-arm64': '@tinydiff/linux-arm64',
   'linux-x64': '@tinydiff/linux-x64',
+  'win32-arm64': '@tinydiff/win32-arm64',
   'win32-x64': '@tinydiff/win32-x64',
 };
 const BINARY = process.platform === 'win32' ? 'tinydiff.exe' : 'tinydiff';
@@ -123,6 +124,28 @@ test('launcher reports a missing optional dependency', { skip: SKIP }, (t) => {
     new RegExp(`optional dependency ${PACKAGES[PLATFORM]} is missing`)
   );
   assert.match(result.stderr, /npm i -g @tinydiff\/cli/);
+});
+
+test('platform map matches optionalDependencies and platform directories', () => {
+  const source = fs.readFileSync(LAUNCHER, 'utf8');
+  const block = source.match(/const PLATFORM_PACKAGES = \{([\s\S]*?)\};/);
+  assert.ok(block, 'PLATFORM_PACKAGES block is present');
+  const keys = [...block[1].matchAll(/'([a-z0-9]+-[a-z0-9]+)':/g)]
+    .map((match) => match[1])
+    .sort();
+
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')
+  );
+  const dependencies = Object.keys(manifest.optionalDependencies)
+    .map((name) => name.replace('@tinydiff/', ''))
+    .sort();
+  const directories = fs
+    .readdirSync(path.join(__dirname, '..', '..', 'platforms'))
+    .sort();
+
+  assert.deepEqual(keys, dependencies);
+  assert.deepEqual(keys, directories);
 });
 
 test('launcher reports a package without a binary', { skip: SKIP }, (t) => {

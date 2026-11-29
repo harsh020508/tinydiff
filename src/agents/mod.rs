@@ -1026,6 +1026,19 @@ impl DoctorReport {
     }
 }
 
+/// How Push Lock reaches one adapter's shell commands.
+///
+/// Adapters without a documented pre-tool hook still get the managed
+/// `pre-push` hook and the `tinydiff run` PATH shim.
+pub fn guard_coverage(id: &str) -> &'static str {
+    match id {
+        "claude" | "opencode" => "pre-tool guard + pre-push hook + run shim",
+        "gemini" | "qwen" => "BeforeTool guard + pre-push hook + run shim",
+        "shell" => "pre-push hook + run shim",
+        _ => "pre-push hook + run shim (no documented pre-tool hook)",
+    }
+}
+
 fn check(name: impl Into<String>, status: CheckStatus, detail: impl Into<String>) -> Check {
     Check {
         name: name.into(),
@@ -1130,6 +1143,21 @@ pub fn run_doctor(ctx: &AdapterContext, env: &EnvSnapshot, cwd: &Path) -> Doctor
             CheckStatus::Warn,
             "no system clipboard; copy falls back to OSC 52",
         )),
+    }
+
+    if crate::push_lock::uses_custom_hooks_path(cwd) {
+        checks.push(check(
+            "push lock hooks",
+            CheckStatus::Warn,
+            "core.hooksPath is custom: no pre-push hook is installed (agent guard + run shim only)",
+        ));
+    }
+    for adapter in all() {
+        checks.push(check(
+            format!("push guard {}", adapter.id()),
+            CheckStatus::Ok,
+            guard_coverage(adapter.id()),
+        ));
     }
 
     for adapter in all() {

@@ -13,6 +13,7 @@ const PLATFORM_PACKAGES = {
   'darwin-x64': '@tinydiff/darwin-x64',
   'linux-x64': '@tinydiff/linux-x64',
   'linux-arm64': '@tinydiff/linux-arm64',
+  'win32-arm64': '@tinydiff/win32-arm64',
   'win32-x64': '@tinydiff/win32-x64',
 };
 
