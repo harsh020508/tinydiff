@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use tinydiff::launcher::{self, TerminalKind};
+use tinydiff::session::EnvSnapshot;
 
 fn args(list: &[&str]) -> Vec<String> {
     list.iter().map(|value| value.to_string()).collect()
@@ -196,6 +197,49 @@ fn windows_falls_back_to_a_new_console_without_wt() {
     assert_eq!(plan.program, "cmd.exe");
     assert_eq!(plan.args[..3], ["/c", "start", "tinydiff"]);
     assert_eq!(plan.args[3], "powershell");
+}
+
+#[test]
+fn env_lookup_matches_platform_case_rules() {
+    let env = EnvSnapshot::from_pairs(&[("Path", "/bin")]);
+    if cfg!(windows) {
+        assert_eq!(env.get("PATH"), Some("/bin"));
+        assert_eq!(env.get("pAtH"), Some("/bin"));
+    } else {
+        assert_eq!(env.get("PATH"), None);
+        assert_eq!(env.get("Path"), Some("/bin"));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_path_case_still_resolves_cmd_shim_and_window() {
+    let dir = temp_dir("path-case");
+    let wt = dir.join("wt.exe");
+    let powershell = dir.join("powershell.exe");
+    let opencode = dir.join("opencode.cmd");
+    for file in [&wt, &powershell, &opencode] {
+        std::fs::write(file, b"").expect("stub program");
+    }
+
+    let path = dir.to_string_lossy().into_owned();
+    // PowerShell 5.1 normally exposes the key as `Path`, not `PATH`.
+    let env = EnvSnapshot::from_pairs(&[("Path", &path)]);
+
+    let program = tinydiff::agents::program_for("opencode", &env).expect("opencode program");
+    assert_eq!(program, opencode.to_string_lossy(), "resolved npm shim");
+
+    let plan = launcher::agent_window_plan_with(
+        TerminalKind::WindowsTerminal { wsl: false },
+        Path::new(r"C:\repo"),
+        Path::new(r"C:\bin\tinydiff.exe"),
+        &program,
+        &[],
+        &|name| tinydiff::agents::find_program(name, env.get("PATH")).is_some(),
+    )
+    .expect("wt window plan");
+    assert_eq!(plan.program, "wt");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]
