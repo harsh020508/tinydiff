@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -137,13 +137,16 @@ fn is_relevant_theme_path(path: &Path, allowed_names: &[OsString]) -> bool {
             == Some("themes")
 }
 
+/// Modification time + length per tracked file, used by the safety poll.
+type FileSignatures = HashMap<PathBuf, Option<(SystemTime, u64)>>;
+
 fn file_signature(path: &Path) -> Option<(SystemTime, u64)> {
     let meta = std::fs::metadata(path).ok()?;
     let modified = meta.modified().ok()?;
     Some((modified, meta.len()))
 }
 
-fn snapshot_signatures(files: &[PathBuf]) -> HashMap<PathBuf, Option<(SystemTime, u64)>> {
+fn snapshot_signatures(files: &[PathBuf]) -> FileSignatures {
     files
         .iter()
         .map(|p| (p.clone(), file_signature(p)))
@@ -157,6 +160,15 @@ fn theme_watch_loop(
 ) {
     let allowed: Arc<RwLock<Vec<OsString>>> = Arc::new(RwLock::new(file_names_for(&initial.files)));
     let allowed_cb = Arc::clone(&allowed);
+    // Shared with the debounce callback so a delivered event also advances the
+    // poll baseline: the safety poll exists for changes the watcher missed, not
+    // for repeating changes it already reported.
+    let initial_files = initial.files;
+    let tracked: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(initial_files.clone()));
+    let tracked_cb = Arc::clone(&tracked);
+    let signatures: Arc<Mutex<FileSignatures>> =
+        Arc::new(Mutex::new(snapshot_signatures(&initial_files)));
+    let signatures_cb = Arc::clone(&signatures);
     let sender = events.clone();
     let mut debouncer = match new_debouncer(
         DEBOUNCE,
@@ -172,6 +184,9 @@ fn theme_watch_loop(
                 Err(_) => true,
             };
             if relevant {
+                if let (Ok(files), Ok(mut sigs)) = (tracked_cb.lock(), signatures_cb.lock()) {
+                    *sigs = snapshot_signatures(&files);
+                }
                 let _ = sender.send(Event::ThemeChanged);
             }
         },
@@ -184,8 +199,6 @@ fn theme_watch_loop(
     };
 
     let mut watched: Vec<PathBuf> = Vec::new();
-    let mut tracked_files = initial.files;
-    let mut signatures = snapshot_signatures(&tracked_files);
     apply_theme_dirs(&mut debouncer, &mut watched, initial.dirs);
 
     loop {
@@ -194,16 +207,20 @@ fn theme_watch_loop(
                 if let Ok(mut guard) = allowed.write() {
                     *guard = file_names_for(&next.files);
                 }
-                tracked_files = next.files;
-                signatures = snapshot_signatures(&tracked_files);
+                if let (Ok(mut files), Ok(mut sigs)) = (tracked.lock(), signatures.lock()) {
+                    *files = next.files;
+                    *sigs = snapshot_signatures(&files);
+                }
                 apply_theme_dirs(&mut debouncer, &mut watched, next.dirs);
             }
             Err(RecvTimeoutError::Timeout) => {
-                if !tracked_files.is_empty() {
-                    let next_sigs = snapshot_signatures(&tracked_files);
-                    if next_sigs != signatures {
-                        signatures = next_sigs;
-                        let _ = events.send(Event::ThemeChanged);
+                if let (Ok(files), Ok(mut sigs)) = (tracked.lock(), signatures.lock()) {
+                    if !files.is_empty() {
+                        let next_sigs = snapshot_signatures(&files);
+                        if next_sigs != *sigs {
+                            *sigs = next_sigs;
+                            let _ = events.send(Event::ThemeChanged);
+                        }
                     }
                 }
             }
