@@ -16,6 +16,11 @@ use serde::{Deserialize, Serialize};
 /// A lock younger than this is treated as a rail that is still starting up.
 const LAUNCH_GRACE_SECS: u64 = 2;
 
+/// Unique Windows Terminal id set by `tinydiff <agent>`. Without it every WT
+/// window shares the generic `wt` key, so a rail in one window suppresses the
+/// split in another.
+pub const WT_WINDOW_ENV: &str = "TINYDIFF_WT_WINDOW";
+
 /// Windows environment keys are case-insensitive (`Path` and `PATH` are the
 /// same variable); Unix keys are not. Normalising here keeps every lookup in
 /// the app consistent regardless of how the shell spelled the key.
@@ -226,6 +231,11 @@ pub fn detect_window_key(env: &EnvSnapshot) -> String {
             .filter(|value| !value.is_empty())
             .map(|_| ("kitty", "kitty".to_string()))
     };
+
+    // A launcher-created WT window gets a unique id that every pane inherits.
+    if let Some(id) = env.get(WT_WINDOW_ENV).filter(|value| !value.is_empty()) {
+        return format!("wt-{id}");
+    }
 
     // Windows Terminal has no stable session-scoped marker other than the fact
     // that it exists; every tab/pane of one WT window shares this key.
