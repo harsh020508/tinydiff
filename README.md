@@ -44,7 +44,7 @@ Prebuilt binaries for macOS, Linux, and Windows ship with the first tagged relea
 
 ## Automatic live theme sync
 
-<img src="assets/themes-showcase.svg" alt="Claude Code with tinydiff alongside in twelve themes, including GitHub Dark, a white GitHub Light theme, Catppuccin Mocha and Latte, Nord, Dracula, Tokyo Night, Gruvbox, Solarized and Everforest" width="100%">
+<img src="assets/themes-showcase.svg" alt="The same tinydiff rail rendered in OpenCode, Claude Code, and Everforest themes" width="100%">
 
 No theme key, no setup. `tinydiff` reads the paired agent's live config and hot-reloads the rail when you switch `/theme` inside OpenCode, Claude Code, Codex, Gemini CLI, Qwen Code, Copilot, Cursor, Droid, Cline, or Aider. Shared presets resolve too—Everforest, Nord, Catppuccin, Gruvbox, Tokyo Night, Dracula, Rosé Pine, Solarized, Monokai, GitHub Dark—and `NO_COLOR` or explicit `system`/`ansi` is honored. Custom agents can also be registered in `~/.config/tinydiff/agents.toml`. (Note: if `~/.claude/themes/` did not exist when Claude Code started, Claude itself requires a restart to discover new theme files.)
 
