@@ -21,6 +21,30 @@ fn temp_dir(label: &str) -> PathBuf {
 }
 
 #[test]
+fn repo_env_overrides_the_launch_directory() {
+    let dir = temp_dir("repo-env");
+    let configured = dir.to_string_lossy().into_owned();
+    let env = EnvSnapshot::from_pairs(&[(launcher::REPO_ENV, configured.as_str())]);
+    assert_eq!(launcher::launch_dir(&env, Path::new(r"C:\current")), dir);
+
+    // The installers use TINYDIFF_REPO for `owner/repo`; that must not become
+    // a relative project directory for the agent launcher.
+    let fork = EnvSnapshot::from_pairs(&[(launcher::REPO_ENV, "owner/repo")]);
+    assert_eq!(
+        launcher::launch_dir(&fork, Path::new(r"C:\current")),
+        Path::new(r"C:\current")
+    );
+
+    let plain = EnvSnapshot::from_pairs(&[]);
+    assert_eq!(
+        launcher::launch_dir(&plain, Path::new(r"C:\current")),
+        Path::new(r"C:\current")
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn shorthand_maps_every_agent_alias() {
     for (typed, id) in [
         ("claude", "claude"),
@@ -167,28 +191,19 @@ fn windows_opens_one_new_terminal_window() {
     .expect("wt window plan");
 
     assert_eq!(plan.program, "wt");
-    assert_eq!(plan.args[0], "-w");
-    assert!(
-        plan.args[1].starts_with("tinydiff-"),
-        "unique window id: {:?}",
-        plan.args
+    assert_eq!(plan.args[0], "-d");
+    assert_eq!(plan.args[1], r"C:\Users\Lucky\My Project");
+    assert_eq!(&plan.args[2..5], ["powershell", "-NoExit", "-Command"]);
+    let script = &plan.args[5];
+    assert_eq!(
+        script,
+        r"& 'C:\Users\Lucky\cargo bin\tinydiff.exe' 'run' '--' 'C:\Users\Lucky\AppData\Roaming\npm\opencode.cmd' '--resume'"
     );
-    let window_id = plan.args[1].clone();
-    assert_eq!(plan.args[2], "-d");
-    assert_eq!(plan.args[3], r"C:\Users\Lucky\My Project");
-    assert_eq!(&plan.args[4..7], ["powershell", "-NoExit", "-Command"]);
-    let script = &plan.args[7];
-    let prefix = format!(
-        "$env:{WT_WINDOW_ENV}='{}'\n& 'C:\\Users\\Lucky\\cargo bin\\tinydiff.exe' 'run' '--here' '--' ",
-        window_id.replace('\'', "''")
-    );
-    assert!(script.starts_with(&prefix), "{script}");
-    // Windows Terminal treats `;` as an action separator even inside the
-    // quoted `-Command` payload, so the script must not contain one.
+    // No action separator: Windows Terminal would split the `-Command` payload
+    // and try to execute the trailing fragment.
     assert!(!script.contains(';'), "{script}");
-    assert!(script.contains(r"'C:\Users\Lucky\AppData\Roaming\npm\opencode.cmd'"));
-    assert!(script.ends_with("'--resume'"), "{script}");
-    // No recursion: the new window re-enters through `run --here`, never the
+    assert!(!script.contains("--here"), "{script}");
+    // No recursion: the new window re-enters through `run --`, never the
     // `tinydiff <agent>` shorthand.
     assert!(!script.contains("'opencode'"));
 }
@@ -255,29 +270,27 @@ fn windows_path_case_still_resolves_cmd_shim_and_window() {
 
 #[cfg(windows)]
 #[test]
-fn windows_split_targets_the_window_created_by_the_launcher() {
-    let plan = launcher::split_plan_with_window_id(
+fn windows_split_targets_the_current_window() {
+    let plan = launcher::split_plan(
         TerminalKind::WindowsTerminal { wsl: false },
         Path::new(r"C:\repo"),
         Path::new(r"C:\bin\tinydiff.exe"),
         "pane-shared",
         Some("opencode"),
-        Some("tinydiff-abc"),
     )
     .expect("wt split");
-    assert_eq!(plan.args[..2], ["-w", "tinydiff-abc"]);
+    assert_eq!(plan.args[..2], ["-w", "0"]);
 
-    let wsl = launcher::split_plan_with_window_id(
+    let wsl = launcher::split_plan(
         TerminalKind::WindowsTerminal { wsl: true },
         Path::new(r"C:\repo"),
         Path::new(r"C:\bin\tinydiff.exe"),
         "pane-shared",
         Some("opencode"),
-        Some("tinydiff-abc"),
     )
     .expect("wsl wt split");
     assert_eq!(wsl.args[..2], ["/c", "wt.exe"]);
-    assert_eq!(wsl.args[2..4], ["-w", "tinydiff-abc"]);
+    assert_eq!(wsl.args[2..4], ["-w", "0"]);
 }
 
 #[test]

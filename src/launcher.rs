@@ -11,9 +11,23 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::session::{EnvSnapshot, WT_WINDOW_ENV};
+
+/// Fixed repo directory for `tinydiff <agent>`, used when the command is run
+/// from a normal terminal outside the project. Only an existing absolute
+/// directory is honoured: the installers use the same variable for an
+/// `owner/repo` fork override.
+pub const REPO_ENV: &str = "TINYDIFF_REPO";
+
+/// Choose the directory a shorthand launch should open.
+pub fn launch_dir(env: &EnvSnapshot, current: &Path) -> PathBuf {
+    env.get(REPO_ENV)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute() && path.is_dir())
+        .unwrap_or_else(|| current.to_path_buf())
+}
 
 /// Terminal or multiplexer the rail was launched from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1071,17 +1085,6 @@ fn quote_for_shell(value: &str) -> String {
     }
 }
 
-/// A fresh Windows Terminal window id for one `tinydiff <agent>` launch.
-/// Targeting this id instead of `-w 0` avoids depending on the detached split
-/// process knowing which window is current.
-fn wt_window_id() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    format!("tinydiff-{}-{nanos}", std::process::id())
-}
-
 // ---------------------------------------------------------------------------
 // `tinydiff <agent>`: one command, one separate split window
 
@@ -1148,16 +1151,22 @@ pub struct WindowPlan {
     pub cwd: PathBuf,
 }
 
-/// The command a new window runs: `tinydiff run --here -- <agent> [args...]`.
-pub fn here_command(exe: &Path, agent_program: &str, agent_args: &[String]) -> Vec<String> {
+/// The command a new window runs: `tinydiff run -- <agent> [args...]`.
+pub fn run_command(exe: &Path, agent_program: &str, agent_args: &[String]) -> Vec<String> {
     let mut command = vec![
         exe.to_string_lossy().into_owned(),
         "run".to_string(),
-        "--here".to_string(),
         "--".to_string(),
         agent_program.to_string(),
     ];
     command.extend(agent_args.iter().cloned());
+    command
+}
+
+/// Command for terminals whose split must be requested explicitly.
+pub fn here_command(exe: &Path, agent_program: &str, agent_args: &[String]) -> Vec<String> {
+    let mut command = run_command(exe, agent_program, agent_args);
+    command.insert(2, "--here".to_string());
     command
 }
 
@@ -1178,7 +1187,7 @@ pub fn powershell_command(
     agent_args: &[String],
     window_id: Option<&str>,
 ) -> String {
-    let mut parts = here_command(exe, agent_program, agent_args).into_iter();
+    let mut parts = run_command(exe, agent_program, agent_args).into_iter();
     let exe_part = parts.next().unwrap_or_default();
     let rest: Vec<String> = parts.map(|part| ps_quote(&part)).collect();
     let mut command = format!("& {}", ps_quote(&exe_part));
@@ -1203,9 +1212,11 @@ fn sh_join(parts: &[String]) -> String {
 /// New window running the paired agent plus its rail, or `None` when this
 /// terminal has no way to open one.
 ///
-/// Windows always goes through a fresh, explicitly named Windows Terminal
-/// window, which is the one pattern that cannot recurse: the new window has
-/// its own id, and the `tinydiff run --here` inside it splits that exact window.
+/// Windows opens a plain new Windows Terminal window and runs `tinydiff run --
+/// <agent>` inside it. The wrapped agent then splits that same window from
+/// within, exactly like the manual command:
+///
+/// `wt -d <repo> powershell -NoExit -Command "tinydiff run -- <agent>"`
 pub fn agent_window_plan_with(
     terminal: TerminalKind,
     cwd: &Path,
@@ -1219,13 +1230,10 @@ pub fn agent_window_plan_with(
 
     if cfg!(windows) {
         if available("wt") {
-            let window_id = wt_window_id();
-            let script = powershell_command(exe, agent_program, agent_args, Some(&window_id));
+            let script = powershell_command(exe, agent_program, agent_args, None);
             return Some(WindowPlan {
                 program: "wt".to_string(),
                 args: vec![
-                    "-w".to_string(),
-                    window_id,
                     "-d".to_string(),
                     cwd_text,
                     "powershell".to_string(),
@@ -1338,6 +1346,10 @@ pub fn agent_window_plan_with(
 }
 
 /// Spawn a detached window without inheriting any descriptor.
+///
+/// `CREATE_NEW_PROCESS_GROUP` alone prevents the child dying when the parent
+/// shell exits. `wt -d <repo>` opens its own new window, so no console
+/// association is needed and `DETACHED_PROCESS` is unnecessary.
 pub fn spawn_window(plan: &WindowPlan) -> io::Result<()> {
     let mut command = Command::new(&plan.program);
     command
@@ -1350,8 +1362,8 @@ pub fn spawn_window(plan: &WindowPlan) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-        command.creation_flags(0x0000_0008 | 0x0000_0200);
+        // CREATE_NEW_PROCESS_GROUP only; the `wt` launcher handles its own window.
+        command.creation_flags(0x0000_0200);
     }
 
     command.spawn()?;

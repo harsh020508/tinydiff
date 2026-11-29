@@ -316,7 +316,8 @@ fn main() -> ExitCode {
 /// the current terminal instead.
 fn launch_agent(invocation: &tinydiff::launcher::AgentInvocation) -> ExitCode {
     let env = EnvSnapshot::from_process();
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let current = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let cwd = tinydiff::launcher::launch_dir(&env, &current);
     let Some(program) = agents::program_for(invocation.agent, &env) else {
         eprintln!(
             "tinydiff: `{}` is a shell-level pairing with no binary to start",
