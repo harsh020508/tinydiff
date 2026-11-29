@@ -228,13 +228,13 @@ jobs:
         run: |
           set -euo pipefail
           for dir in npm/platforms/*; do
-            npm publish "$dir" --access public
+            npm publish "./$dir" --access public
           done
 
       - name: Publish tinydiff
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish npm/tinydiff --access public
+        run: npm publish ./npm/tinydiff --access public
 
   npm-package:
     name: Package npm (dry run)
@@ -277,9 +277,9 @@ jobs:
           stage_zip x86_64-pc-windows-msvc win32-x64
           stage_zip aarch64-pc-windows-msvc win32-arm64
           for dir in npm/platforms/*; do
-            npm pack "$dir" --pack-destination dist-npm
+            npm pack "./$dir" --pack-destination dist-npm
           done
-          npm pack npm/tinydiff --pack-destination dist-npm
+          npm pack ./npm/tinydiff --pack-destination dist-npm
           ls -l dist-npm
 
       - uses: actions/upload-artifact@v5
