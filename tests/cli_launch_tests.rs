@@ -1,0 +1,261 @@
+//! `tinydiff <agent>` shorthand, single separate-window plans and theme pairing.
+
+use std::path::{Path, PathBuf};
+
+use tinydiff::launcher::{self, TerminalKind};
+
+fn args(list: &[&str]) -> Vec<String> {
+    list.iter().map(|value| value.to_string()).collect()
+}
+
+fn temp_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "tinydiff-cli-{label}-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+#[test]
+fn shorthand_maps_every_agent_alias() {
+    for (typed, id) in [
+        ("claude", "claude"),
+        ("claude-code", "claude"),
+        ("Claude Code", "claude"),
+        ("opencode", "opencode"),
+        ("codex", "codex"),
+        ("gemini", "gemini"),
+        ("gemini-cli", "gemini"),
+        ("qwen", "qwen"),
+        ("qwen-code", "qwen"),
+        ("copilot", "copilot"),
+        ("github-copilot", "copilot"),
+        ("cursor", "cursor"),
+        ("cursor-agent", "cursor"),
+        ("droid", "droid"),
+        ("factory-droid", "droid"),
+        ("cline", "cline"),
+    ] {
+        let invocation = launcher::parse_agent_invocation(&args(&[typed]))
+            .unwrap_or_else(|| panic!("{typed} should launch an agent"));
+        assert_eq!(invocation.agent, id, "typed {typed}");
+        assert!(invocation.args.is_empty(), "typed {typed}");
+        assert!(!invocation.here, "typed {typed}");
+    }
+}
+
+#[test]
+fn shorthand_forwards_trailing_args_and_here_flag() {
+    let invocation = launcher::parse_agent_invocation(&args(&["claude", "--resume", "sess-1"]))
+        .expect("claude shorthand");
+    assert_eq!(invocation.agent, "claude");
+    assert_eq!(invocation.args, args(&["--resume", "sess-1"]));
+    assert!(!invocation.here);
+
+    let here = launcher::parse_agent_invocation(&args(&["--here", "opencode"])).expect("--here");
+    assert!(here.here);
+    assert_eq!(here.agent, "opencode");
+    assert!(here.args.is_empty());
+
+    // `--` is accepted for symmetry with `tinydiff run -- opencode`.
+    let dashed = launcher::parse_agent_invocation(&args(&["codex", "--", "--verbose"]))
+        .expect("dashed shorthand");
+    assert_eq!(dashed.args, args(&["--verbose"]));
+}
+
+#[test]
+fn subcommands_flags_and_directories_are_not_agent_invocations() {
+    for argv in [
+        args(&["run"]),
+        args(&["setup"]),
+        args(&["open"]),
+        args(&["doctor"]),
+        args(&["install"]),
+        args(&["echo"]),
+        args(&["--help"]),
+        args(&["--version"]),
+        args(&["--theme", "dracula"]),
+        args(&[]),
+    ] {
+        assert!(
+            launcher::parse_agent_invocation(&argv).is_none(),
+            "{argv:?} must stay a normal CLI invocation"
+        );
+    }
+
+    // A directory named like an agent is a path, never a launch.
+    let cwd = temp_dir("dir");
+    std::fs::create_dir_all(cwd.join("claude")).expect("claude dir");
+    assert!(launcher::parse_agent_invocation_in(&args(&["claude"]), &cwd).is_none());
+    assert!(launcher::parse_agent_invocation_in(&args(&["opencode"]), &cwd).is_some());
+    let _ = std::fs::remove_dir_all(&cwd);
+}
+
+#[test]
+fn split_plan_carries_the_paired_agent() {
+    let repo = Path::new("/tmp/app");
+    let exe = Path::new("/usr/local/bin/tinydiff");
+
+    let tmux = launcher::split_plan(
+        TerminalKind::Tmux,
+        repo,
+        exe,
+        "pane-shared",
+        Some("opencode"),
+    )
+    .expect("tmux split");
+    let joined = tmux.args.join(" ");
+    assert!(joined.contains("--agent opencode"), "{}", joined);
+    assert!(joined.contains("--follow"), "{}", joined);
+
+    let wt = launcher::split_plan(
+        TerminalKind::WindowsTerminal { wsl: false },
+        repo,
+        exe,
+        "pane-shared",
+        Some("claude"),
+    )
+    .expect("wt split");
+    assert!(
+        wt.args.windows(2).any(|pair| pair == ["--agent", "claude"]),
+        "{:?}",
+        wt.args
+    );
+
+    // Without a pair the rail still launches exactly as before.
+    let plain = launcher::split_plan(TerminalKind::Tmux, repo, exe, "pane-shared", None)
+        .expect("tmux split");
+    assert!(!plain.args.join(" ").contains("--agent"));
+}
+
+#[test]
+fn here_command_runs_the_agent_with_the_rail_in_one_window() {
+    let exe = Path::new("/usr/local/bin/tinydiff");
+    let command = launcher::here_command(exe, "opencode", &args(&["--resume"]));
+    assert_eq!(
+        command,
+        args(&[
+            "/usr/local/bin/tinydiff",
+            "run",
+            "--here",
+            "--",
+            "opencode",
+            "--resume"
+        ])
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_opens_one_new_terminal_window() {
+    let cwd = Path::new(r"C:\Users\Lucky\My Project");
+    let exe = Path::new(r"C:\Users\Lucky\cargo bin\tinydiff.exe");
+    let agent = r"C:\Users\Lucky\AppData\Roaming\npm\opencode.cmd";
+
+    let plan = launcher::agent_window_plan_with(
+        TerminalKind::Unsupported,
+        cwd,
+        exe,
+        agent,
+        &args(&["--resume"]),
+        &|name| name == "wt",
+    )
+    .expect("wt window plan");
+
+    assert_eq!(plan.program, "wt");
+    assert_eq!(plan.args[..3], ["-w", "new", "-d"]);
+    assert_eq!(plan.args[3], r"C:\Users\Lucky\My Project");
+    assert_eq!(&plan.args[4..7], ["powershell", "-NoExit", "-Command"]);
+    let script = &plan.args[7];
+    assert!(
+        script.starts_with(r"& 'C:\Users\Lucky\cargo bin\tinydiff.exe' 'run' '--here' '--' "),
+        "{script}"
+    );
+    assert!(script.contains(r"'C:\Users\Lucky\AppData\Roaming\npm\opencode.cmd'"));
+    assert!(script.ends_with("'--resume'"), "{script}");
+    // No recursion: the new window re-enters through `run --here`, never the
+    // `tinydiff <agent>` shorthand.
+    assert!(!script.contains("'opencode'"));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_falls_back_to_a_new_console_without_wt() {
+    let plan = launcher::agent_window_plan_with(
+        TerminalKind::Unsupported,
+        Path::new(r"C:\repo"),
+        Path::new(r"C:\bin\tinydiff.exe"),
+        "codex.cmd",
+        &[],
+        &|name| name == "powershell",
+    )
+    .expect("console fallback");
+    assert_eq!(plan.program, "cmd.exe");
+    assert_eq!(plan.args[..3], ["/c", "start", "tinydiff"]);
+    assert_eq!(plan.args[3], "powershell");
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_opens_a_new_window_per_terminal() {
+    let cwd = Path::new("/Users/lucky/My Project");
+    let exe = Path::new("/usr/local/bin/tinydiff");
+
+    let tmux =
+        launcher::agent_window_plan_with(TerminalKind::Tmux, cwd, exe, "opencode", &[], &|name| {
+            name == "tmux"
+        })
+        .expect("tmux window");
+    assert_eq!(tmux.program, "tmux");
+    assert_eq!(tmux.args[0], "new-window");
+    assert_eq!(tmux.args[1], "-c");
+    assert_eq!(tmux.args[2], "/Users/lucky/My Project");
+    let joint = tmux.args.last().expect("command");
+    assert!(joint.contains("run --here -- opencode"), "{joint}");
+
+    let wez =
+        launcher::agent_window_plan_with(TerminalKind::WezTerm, cwd, exe, "claude", &[], &|_| true)
+            .expect("wezterm window");
+    assert_eq!(wez.program, "wezterm");
+    assert_eq!(wez.args[..2], ["start", "--cwd"]);
+    assert!(wez.args.contains(&"claude".to_string()), "{:?}", wez.args);
+
+    let kitty =
+        launcher::agent_window_plan_with(TerminalKind::Kitty, cwd, exe, "codex", &[], &|_| true)
+            .expect("kitty window");
+    assert_eq!(kitty.program, "kitty");
+    assert_eq!(kitty.args[0], "--directory");
+    assert_eq!(kitty.args[1], "/Users/lucky/My Project");
+
+    let iterm =
+        launcher::agent_window_plan_with(TerminalKind::ITerm2, cwd, exe, "gemini", &[], &|name| {
+            name == "osascript"
+        })
+        .expect("iterm window");
+    assert_eq!(iterm.program, "osascript");
+    let script = iterm.args.join(" ");
+    assert!(script.contains("create window with default profile command"));
+
+    // A terminal with no window API reports `None` so the caller splits here.
+    assert!(launcher::agent_window_plan_with(
+        TerminalKind::Unsupported,
+        cwd,
+        exe,
+        "claude",
+        &[],
+        &|_| true
+    )
+    .is_none());
+    assert!(launcher::agent_window_plan_with(
+        TerminalKind::ITerm2,
+        cwd,
+        exe,
+        "claude",
+        &[],
+        &|_| false
+    )
+    .is_none());
+}

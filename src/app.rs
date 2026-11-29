@@ -147,6 +147,8 @@ pub struct Options {
     pub session: Option<Session>,
     pub follow: bool,
     pub theme: Option<String>,
+    /// Explicit `--agent <id>`: the rail paints that agent's theme on frame 1.
+    pub agent: Option<String>,
 }
 
 impl Default for Options {
@@ -157,6 +159,7 @@ impl Default for Options {
             session: None,
             follow: false,
             theme: None,
+            agent: None,
         }
     }
 }
@@ -280,10 +283,32 @@ impl App {
     pub fn new(root: PathBuf, options: Options) -> Self {
         let push_locked = crate::push_lock::is_push_locked(&root);
         let hooks_path_custom = crate::push_lock::uses_custom_hooks_path(&root);
-        let agent = std::env::var("TINYDIFF_AGENT")
-            .ok()
+        // Pairing precedence: explicit `--agent`, the launcher's env var, then
+        // this window's `focus.json`. Without one of these the rail resolved
+        // the `shell` palette and watched no agent config at all, which is why
+        // themes appeared broken.
+        let agent = options
+            .agent
+            .clone()
+            .or_else(|| std::env::var("TINYDIFF_AGENT").ok())
             .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty());
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                options
+                    .session
+                    .as_ref()
+                    .and_then(crate::session::read_focus)
+                    .filter(|focus| root.as_path() == std::path::Path::new(&focus.repo_root))
+                    .map(|focus| focus.agent)
+                    // A stale or bogus id (a program name written by an older
+                    // build) must never stand in for a real agent.
+                    .filter(|value| crate::agents::resolve_alias(value).is_some())
+            })
+            .map(|value| {
+                crate::agents::resolve_alias(&value)
+                    .unwrap_or(value.as_str())
+                    .to_string()
+            });
         let tabs = if options.follow {
             // The first tab carries the agent too: a single-repo rail must show
             // `repo (opencode)` before any focus update arrives.
@@ -294,7 +319,7 @@ impl App {
             Vec::new()
         };
         let theme_agent = agent.clone();
-        App {
+        let mut app = App {
             root,
             agent,
             session: options.session,
@@ -363,7 +388,12 @@ impl App {
             viewport: 0,
             width: 80,
             pulse_at: Instant::now(),
-        }
+        };
+        // Resolve the real palette before the first frame: the correct theme
+        // and its watch list are live from frame 1 instead of after the first
+        // focus or theme event.
+        app.refresh_theme();
+        app
     }
 
     /// Re-resolve the theme from the paired agent + repo + process env.

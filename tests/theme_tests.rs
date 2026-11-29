@@ -45,6 +45,110 @@ fn home_env(home: &std::path::Path, extra: &[(&str, &str)]) -> EnvSnapshot {
     EnvSnapshot::from_pairs(&refs)
 }
 
+#[test]
+fn opencode_nested_theme_name_resolves_from_disk() {
+    // OpenCode v2 writes `"theme": {"name": "..."}` in `cli.json`; the rail
+    // must read that shape, not only a bare string.
+    let home = temp("nested");
+    let repo = temp("nested-repo");
+    write(
+        &home.join(".config/opencode/cli.json"),
+        r##"{ "$schema": "https://opencode.ai/v2/cli.json", "theme": { "name": "dracula" } }"##,
+    );
+    let env = home_env(&home, &[]);
+    let resolved = theme::resolve(Some("opencode"), &repo, &env);
+    assert!(
+        resolved.source.contains("dracula"),
+        "source was {}",
+        resolved.source
+    );
+    assert_eq!(resolved.theme.bg, Color::Rgb(0x28, 0x2a, 0x36));
+    assert_eq!(resolved.theme.accent, Color::Rgb(0xbd, 0x93, 0xf9));
+    assert!(
+        resolved
+            .watch_files
+            .iter()
+            .any(|path| path.ends_with("cli.json")),
+        "cli.json must be watched: {:?}",
+        resolved.watch_files
+    );
+    assert!(
+        resolved.watch.iter().any(|path| path.ends_with("opencode")),
+        "the opencode config dir must be watched: {:?}",
+        resolved.watch
+    );
+}
+
+#[test]
+fn opencode_legacy_kv_string_theme_still_resolves() {
+    let home = temp("legacy-kv");
+    let repo = temp("legacy-kv-repo");
+    write(
+        &home.join(".local/state/opencode/kv.json"),
+        r##"{ "theme": "tokyonight" }"##,
+    );
+    let env = home_env(&home, &[]);
+    let resolved = theme::resolve(Some("opencode"), &repo, &env);
+    assert!(
+        resolved.source.contains("tokyonight"),
+        "source was {}",
+        resolved.source
+    );
+    assert!(
+        resolved
+            .watch_files
+            .iter()
+            .any(|path| path.ends_with("kv.json")),
+        "kv.json must be watched: {:?}",
+        resolved.watch_files
+    );
+}
+
+#[test]
+fn agent_names_normalize_case_and_separators() {
+    let home = temp("alias");
+    let repo = temp("alias-repo");
+    write(
+        &home.join(".config/opencode/cli.json"),
+        r##"{ "theme": "dracula" }"##,
+    );
+    let env = home_env(&home, &[]);
+    let canonical = theme::resolve(Some("opencode"), &repo, &env);
+    assert!(canonical.source.contains("dracula"));
+    for typed in [
+        "OpenCode",
+        "OPENCODE",
+        "open-code",
+        "open code",
+        " opencode ",
+    ] {
+        let resolved = theme::resolve(Some(typed), &repo, &env);
+        assert_eq!(resolved.theme, canonical.theme, "typed {typed}");
+        assert_eq!(resolved.source, canonical.source, "typed {typed}");
+    }
+    // Gemini CLI is the same adapter as `gemini`.
+    let long = theme::resolve(Some("Gemini CLI"), &repo, &env);
+    let short = theme::resolve(Some("gemini"), &repo, &env);
+    assert_eq!(long.theme, short.theme);
+    assert_eq!(long.source, short.source);
+}
+
+#[test]
+fn unknown_agents_never_watch_anything() {
+    // A stray program name (previously `echo`) must not masquerade as an agent:
+    // it resolves to the neutral palette and watches nothing.
+    let home = temp("unknown");
+    let repo = temp("unknown-repo");
+    let env = home_env(&home, &[]);
+    let resolved = theme::resolve(Some("echo"), &repo, &env);
+    assert!(resolved.watch.is_empty(), "{:?}", resolved.watch);
+    assert!(
+        resolved.watch_files.is_empty(),
+        "{:?}",
+        resolved.watch_files
+    );
+}
+
 fn wait_theme_changed(rx: &Receiver<Event>, within: Duration) -> bool {
     let deadline = std::time::Instant::now() + within;
     while std::time::Instant::now() < deadline {

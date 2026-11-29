@@ -891,6 +891,119 @@ pub fn by_id(id: &str) -> Option<Box<dyn AgentAdapter>> {
     all().into_iter().find(|adapter| adapter.id() == id)
 }
 
+/// Every name a user may type for an adapter: canonical ids, vendor
+/// spellings (`gemini-cli`) and the binary names shipped on `PATH`
+/// (`cursor-agent`, `factory-droid`).
+const AGENT_ALIASES: &[(&str, &str)] = &[
+    ("claude", "claude"),
+    ("claude-code", "claude"),
+    ("claudecode", "claude"),
+    ("opencode", "opencode"),
+    ("codex", "codex"),
+    ("gemini", "gemini"),
+    ("gemini-cli", "gemini"),
+    ("qwen", "qwen"),
+    ("qwen-code", "qwen"),
+    ("copilot", "copilot"),
+    ("github-copilot", "copilot"),
+    ("cursor", "cursor"),
+    ("cursor-agent", "cursor"),
+    ("droid", "droid"),
+    ("factory", "droid"),
+    ("factory-droid", "droid"),
+    ("cline", "cline"),
+    ("shell", "shell"),
+];
+
+/// Case- and separator-insensitive key: `gemini-cli` == `Gemini CLI`.
+fn alias_key(name: &str) -> String {
+    name.chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
+/// Canonical adapter id for a name the user typed, if it names an agent.
+pub fn resolve_alias(name: &str) -> Option<&'static str> {
+    let key = alias_key(name);
+    if key.is_empty() {
+        return None;
+    }
+    AGENT_ALIASES
+        .iter()
+        .find(|(alias, _)| alias_key(alias) == key)
+        .map(|(_, id)| *id)
+}
+
+/// Shortest name to advertise for an adapter id (`tinydiff <name>`).
+pub fn alias_for(id: &str) -> &'static str {
+    match id {
+        "claude" => "claude",
+        "opencode" => "opencode",
+        "codex" => "codex",
+        "gemini" => "gemini",
+        "qwen" => "qwen",
+        "copilot" => "copilot",
+        "cursor" => "cursor",
+        "droid" => "droid",
+        "cline" => "cline",
+        _ => "shell",
+    }
+}
+
+/// Extensions `CreateProcess` will *not* add for us, best match first.
+const WINDOWS_PROGRAM_EXTS: &[&str] = &[".exe", ".cmd", ".bat", ".com"];
+
+/// Resolve `name` against an explicit `PATH` value.
+///
+/// Windows CLIs installed through npm are `.cmd` shims and `Command::new("opencode")`
+/// never finds them, so the launcher resolves the real file itself.
+pub fn find_program(name: &str, path: Option<&str>) -> Option<std::path::PathBuf> {
+    let candidate = std::path::Path::new(name);
+    if candidate.components().count() > 1 {
+        return candidate.is_file().then(|| candidate.to_path_buf());
+    }
+    let mut names: Vec<String> = Vec::new();
+    if cfg!(windows) {
+        let lower = name.to_ascii_lowercase();
+        let has_ext = WINDOWS_PROGRAM_EXTS.iter().any(|ext| lower.ends_with(ext));
+        if !has_ext {
+            for ext in WINDOWS_PROGRAM_EXTS {
+                names.push(format!("{name}{ext}"));
+            }
+        }
+    }
+    names.push(name.to_string());
+
+    let path = path?;
+    for dir in std::env::split_paths(std::ffi::OsStr::new(path)) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        for candidate_name in &names {
+            let full = dir.join(candidate_name);
+            if full.is_file() {
+                return Some(full);
+            }
+        }
+    }
+    None
+}
+
+/// Program to exec for `tinydiff <agent>`.
+///
+/// Prefers the real `PATH` file (so Windows `.cmd` shims work), and falls back
+/// to the bare binary name so a shell-level alias still gets a chance.
+pub fn program_for(id: &str, env: &crate::session::EnvSnapshot) -> Option<String> {
+    let binary = agent_binary(id)?;
+    let path = env.get("PATH");
+    Some(
+        find_program(binary, path)
+            .map(|found| found.to_string_lossy().into_owned())
+            .unwrap_or_else(|| binary.to_string()),
+    )
+}
+
 pub fn protocol_for(id: &str) -> StdoutProtocol {
     by_id(id).map_or(StdoutProtocol::Empty, |adapter| adapter.stdout_protocol())
 }

@@ -21,7 +21,7 @@ pub const GROUPS: [&str; 8] = [
     "Notes: M clear · g commit (Tab suggests) · P push",
     "Git: b branch · L lock · c copy · C copy note",
     "View: w wrap · z expand · ← → pan · [ ] resize · ? help · q quit",
-    "CLI: setup · open · run -- CMD · guard push · undo --list|--restore ID · theme --explain · doctor · uninstall",
+    "CLI: <agent> (one window) · --here · setup · open · run -- CMD · guard push · undo · theme --explain · doctor · uninstall",
 ];
 
 /// Wrap one group at word boundaries. Words longer than `width` are split by
@@ -91,8 +91,8 @@ fn compact_group(group: &str) -> &str {
         "View: w wrap · z expand · ← → pan · [ ] resize · ? help · q quit" => {
             "View: w z [ ] ? q"
         }
-        "CLI: setup · open · run -- CMD · guard push · undo --list|--restore ID · theme --explain · doctor · uninstall" => {
-            "CLI: setup open run guard undo theme doctor uninstall"
+        "CLI: <agent> (one window) · --here · setup · open · run -- CMD · guard push · undo · theme --explain · doctor · uninstall" => {
+            "CLI: <agent> · --here · run · setup · doctor"
         }
         _ => group,
     }
@@ -238,7 +238,7 @@ mod tests {
                 "Notes: M clear · g commit (Tab suggests) · P push",
                 "Git: b branch · L lock · c copy · C copy note",
                 "View: w wrap · z expand · ← → pan · [ ] resize · ? help · q quit",
-                "CLI: setup · open · run -- CMD · guard push · undo --list|--restore ID · theme --explain · doctor · uninstall",
+                "CLI: <agent> (one window) · --here · setup · open · run -- CMD · guard push · undo · theme --explain · doctor · uninstall",
             ]
         );
         let joined = GROUPS.join(" ");
@@ -262,11 +262,13 @@ mod tests {
             "[ ] resize",
             "? help",
             "q quit",
+            "<agent>",
+            "--here",
             "setup",
             "open",
             "run -- CMD",
             "guard push",
-            "undo --list|--restore ID",
+            "undo",
             "theme --explain",
             "doctor",
             "uninstall",
