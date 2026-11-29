@@ -179,10 +179,13 @@ fn windows_opens_one_new_terminal_window() {
     assert_eq!(&plan.args[4..7], ["powershell", "-NoExit", "-Command"]);
     let script = &plan.args[7];
     let prefix = format!(
-        "$env:{WT_WINDOW_ENV}='{}'; & 'C:\\Users\\Lucky\\cargo bin\\tinydiff.exe' 'run' '--here' '--' ",
+        "$env:{WT_WINDOW_ENV}='{}'\n& 'C:\\Users\\Lucky\\cargo bin\\tinydiff.exe' 'run' '--here' '--' ",
         window_id.replace('\'', "''")
     );
     assert!(script.starts_with(&prefix), "{script}");
+    // Windows Terminal treats `;` as an action separator even inside the
+    // quoted `-Command` payload, so the script must not contain one.
+    assert!(!script.contains(';'), "{script}");
     assert!(script.contains(r"'C:\Users\Lucky\AppData\Roaming\npm\opencode.cmd'"));
     assert!(script.ends_with("'--resume'"), "{script}");
     // No recursion: the new window re-enters through `run --here`, never the

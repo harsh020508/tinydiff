@@ -1168,7 +1168,10 @@ fn ps_quote(text: &str) -> String {
 /// PowerShell `-Command` payload for the inner command line.
 ///
 /// `&` is required so a quoted executable path is invoked instead of being
-/// echoed as a string (this survives paths containing spaces).
+/// echoed as a string (this survives paths containing spaces). A newline
+/// separates statements: Windows Terminal parses `;` as an action separator
+/// even inside the quoted `-Command` payload, which turns the rest of the
+/// script into a bogus executable launch.
 pub fn powershell_command(
     exe: &Path,
     agent_program: &str,
@@ -1184,7 +1187,7 @@ pub fn powershell_command(
         command.push_str(&rest.join(" "));
     }
     match window_id {
-        Some(id) => format!("$env:{WT_WINDOW_ENV}={}; {command}", ps_quote(id)),
+        Some(id) => format!("$env:{WT_WINDOW_ENV}={}\n{command}", ps_quote(id)),
         None => command,
     }
 }
