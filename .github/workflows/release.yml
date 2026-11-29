@@ -4,6 +4,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and package every target without publishing"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -12,13 +17,19 @@ jobs:
   verify:
     name: Verify release version
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
     steps:
       - uses: actions/checkout@v5
 
       # One gate in front of every publish job: the tag, Cargo.toml and all npm
-      # manifests carry the same version, or nothing is built or published.
+      # manifests carry the same version. A branch dispatch is always a dry run.
       - name: Check the tag matches Cargo.toml and the npm packages
+        id: meta
         shell: bash
+        env:
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
@@ -27,16 +38,28 @@ jobs:
             exit 1
           fi
           expected="v$version"
-          if [ "${GITHUB_REF_TYPE:-}" != "tag" ]; then
-            echo "::error::releases must run on a tag (expected $expected); dispatch with --ref $expected"
-            exit 1
-          fi
-          if [ "${GITHUB_REF_NAME}" != "$expected" ]; then
-            echo "::error::Cargo.toml is at $version but the tag is ${GITHUB_REF_NAME}; bump Cargo.toml or move the tag"
-            exit 1
+          dry_run=false
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            if [ "${GITHUB_REF_NAME}" != "$expected" ]; then
+              echo "::error::Cargo.toml is at $version but the tag is ${GITHUB_REF_NAME}; bump Cargo.toml or move the tag"
+              exit 1
+            fi
+            echo "verified $expected for the binary, the crate and every npm package"
+          else
+            if [ "${GITHUB_EVENT_NAME:-}" != "workflow_dispatch" ]; then
+              echo "::error::releases must run on a tag (expected $expected)"
+              exit 1
+            fi
+            if [ "${DRY_RUN_INPUT:-true}" != "true" ]; then
+              echo "::error::publishing requires a tag ref; dispatch with dry_run=true from a branch"
+              exit 1
+            fi
+            dry_run=true
+            echo "dry run for v$version (no tag, nothing is published)"
           fi
           node scripts/sync-npm-versions.mjs --version "$expected" --check
-          echo "verified $expected for the binary, the crate and every npm package"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "dry_run=$dry_run" >> "$GITHUB_OUTPUT"
 
   build:
     name: build (${{ matrix.target }})
@@ -91,7 +114,7 @@ jobs:
 
       - name: Align package versions
         shell: bash
-        run: node scripts/sync-npm-versions.mjs --version "${GITHUB_REF_NAME}"
+        run: node scripts/sync-npm-versions.mjs --version "v${{ needs.verify.outputs.version }}"
 
       - name: Build
         shell: bash
@@ -127,7 +150,8 @@ jobs:
 
   release:
     name: GitHub Release
-    needs: build
+    needs: [build, verify]
+    if: needs.verify.outputs.dry_run != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v5
@@ -141,8 +165,9 @@ jobs:
 
   crates:
     name: Publish to crates.io
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, verify]
+    # Pre-release tags (rc/beta/alpha) never publish as stable releases.
+    if: needs.verify.outputs.dry_run != 'true' && !contains(needs.verify.outputs.version, '-')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -156,7 +181,8 @@ jobs:
 
   npm:
     name: Publish npm packages
-    needs: [build, release]
+    needs: [build, verify]
+    if: needs.verify.outputs.dry_run != 'true' && !contains(needs.verify.outputs.version, '-')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -167,7 +193,7 @@ jobs:
           registry-url: https://registry.npmjs.org
 
       - name: Align package versions
-        run: node scripts/sync-npm-versions.mjs --version "${GITHUB_REF_NAME}"
+        run: node scripts/sync-npm-versions.mjs --version "v${{ needs.verify.outputs.version }}"
 
       - uses: actions/download-artifact@v5
         with:
@@ -209,3 +235,55 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish npm/tinydiff --access public
+
+  npm-package:
+    name: Package npm (dry run)
+    needs: [build, verify]
+    if: needs.verify.outputs.dry_run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+
+      - name: Align package versions
+        run: node scripts/sync-npm-versions.mjs --version "v${{ needs.verify.outputs.version }}"
+
+      - uses: actions/download-artifact@v5
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Stage native binaries and pack every npm package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist-npm
+          stage_tar() {
+            mkdir -p "npm/platforms/$2/bin"
+            tar -xzf "dist/tinydiff-$1.tar.gz" -C "npm/platforms/$2/bin"
+            chmod +x "npm/platforms/$2/bin/tinydiff"
+          }
+          stage_zip() {
+            mkdir -p "npm/platforms/$2/bin"
+            unzip -o -j "dist/tinydiff-$1.zip" -d "npm/platforms/$2/bin"
+          }
+          stage_tar x86_64-unknown-linux-gnu linux-x64
+          stage_tar aarch64-unknown-linux-gnu linux-arm64
+          stage_tar x86_64-apple-darwin darwin-x64
+          stage_tar aarch64-apple-darwin darwin-arm64
+          stage_zip x86_64-pc-windows-msvc win32-x64
+          stage_zip aarch64-pc-windows-msvc win32-arm64
+          for dir in npm/platforms/*; do
+            npm pack "$dir" --pack-destination dist-npm
+          done
+          npm pack npm/tinydiff --pack-destination dist-npm
+          ls -l dist-npm
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: npm-packages-dry-run
+          path: dist-npm/*
+          if-no-files-found: error

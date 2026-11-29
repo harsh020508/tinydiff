@@ -1,8 +1,8 @@
 //! Compact in-app key guide.
 //!
 //! Toggled with `?` or the footer `?` hit target. The copy is deliberately
-//! fixed: five short groups, nothing else. Narrow rails wrap whole words
-//! instead of clipping them.
+//! fixed and covers every active keybind plus the CLI surface. Narrow rails
+//! wrap whole words instead of clipping them.
 
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -13,14 +13,15 @@ use ratatui::Frame;
 use crate::app::App;
 
 /// Plain-English help groups, in display order.
-pub const GROUPS: [&str; 7] = [
-    "Navigate & Click",
-    "Review: a keep change · x undo change · u undo last action",
-    "Keep all: A keep all",
-    "Turn: s save checkpoint · R undo turn",
-    "Notes to AI: m note · S send",
-    "Git: g commit · P push · b branch · L lock",
-    "Layout: [ ] · w · z · q",
+pub const GROUPS: [&str; 8] = [
+    "Navigate: ↑↓ j k · Enter fold · Tab scope · 1-9 tabs",
+    "Mouse: click select · Esc clear",
+    "Review: a keep · x revert · u undo · A keep all",
+    "Turn: s save checkpoint · R rollback · m note · S send",
+    "Notes: M clear · g commit (Tab suggests) · P push",
+    "Git: b branch · L lock · c copy · C copy note",
+    "View: w wrap · z expand · ← → pan · [ ] resize · ? help · q quit",
+    "CLI: setup · open · run -- CMD · guard push · undo --list|--restore ID · theme --explain · doctor · uninstall",
 ];
 
 /// Wrap one group at word boundaries. Words longer than `width` are split by
@@ -71,15 +72,28 @@ pub fn wrapped_lines(width: usize) -> Vec<String> {
 
 fn compact_group(group: &str) -> &str {
     match group {
-        "Navigate & Click" => "Navigate & Click: ↑↓ Tab",
-        "Review: a keep change · x undo change · u undo last action" => {
-            "Review: a keep · x undo · u last"
+        "Navigate: ↑↓ j k · Enter fold · Tab scope · 1-9 tabs" => {
+            "Navigate: ↑↓ Enter Tab 1-9"
         }
-        "Keep all: A keep all" => "Keep all: A",
-        "Turn: s save checkpoint · R undo turn" => "Turn: s save · R undo",
-        "Notes to AI: m note · S send" => "Notes: m note · S send",
-        "Git: g commit · P push · b branch · L lock" => "Git: g P b · L lock",
-        "Layout: [ ] · w · z · q" => "Layout: [ ] w z q",
+        "Mouse: click select · Esc clear" => "Mouse: click · Esc",
+        "Review: a keep · x revert · u undo · A keep all" => {
+            "Review: a keep · x revert · u undo"
+        }
+        "Turn: s save checkpoint · R rollback · m note · S send" => {
+            "Turn: s save · R rollback · m note"
+        }
+        "Notes: M clear · g commit (Tab suggests) · P push" => {
+            "Notes: M clear · g commit · P push"
+        }
+        "Git: b branch · L lock · c copy · C copy note" => {
+            "Git: b branch · L lock · c copy"
+        }
+        "View: w wrap · z expand · ← → pan · [ ] resize · ? help · q quit" => {
+            "View: w z [ ] ? q"
+        }
+        "CLI: setup · open · run -- CMD · guard push · undo --list|--restore ID · theme --explain · doctor · uninstall" => {
+            "CLI: setup open run guard undo theme doctor uninstall"
+        }
         _ => group,
     }
 }
@@ -217,29 +231,45 @@ mod tests {
         assert_eq!(
             GROUPS,
             [
-                "Navigate & Click",
-                "Review: a keep change · x undo change · u undo last action",
-                "Keep all: A keep all",
-                "Turn: s save checkpoint · R undo turn",
-                "Notes to AI: m note · S send",
-                "Git: g commit · P push · b branch · L lock",
-                "Layout: [ ] · w · z · q",
+                "Navigate: ↑↓ j k · Enter fold · Tab scope · 1-9 tabs",
+                "Mouse: click select · Esc clear",
+                "Review: a keep · x revert · u undo · A keep all",
+                "Turn: s save checkpoint · R rollback · m note · S send",
+                "Notes: M clear · g commit (Tab suggests) · P push",
+                "Git: b branch · L lock · c copy · C copy note",
+                "View: w wrap · z expand · ← → pan · [ ] resize · ? help · q quit",
+                "CLI: setup · open · run -- CMD · guard push · undo --list|--restore ID · theme --explain · doctor · uninstall",
             ]
         );
         let joined = GROUPS.join(" ");
         for action in [
-            "a keep change",
+            "a keep",
             "A keep all",
-            "x undo change",
-            "u undo last action",
-            "R undo turn",
+            "x revert",
+            "u undo",
+            "R rollback",
             "s save checkpoint",
             "m note",
             "S send",
+            "M clear",
             "g commit",
             "P push",
             "b branch",
             "L lock",
+            "c copy",
+            "w wrap",
+            "z expand",
+            "[ ] resize",
+            "? help",
+            "q quit",
+            "setup",
+            "open",
+            "run -- CMD",
+            "guard push",
+            "undo --list|--restore ID",
+            "theme --explain",
+            "doctor",
+            "uninstall",
         ] {
             assert!(joined.contains(action), "missing help action: {action}");
         }
@@ -247,7 +277,7 @@ mod tests {
 
     #[test]
     fn wrapping_never_splits_a_word_at_supported_widths() {
-        for width in [22usize, 28, 32, 36, 80] {
+        for width in [26usize, 32, 42, 60, 140] {
             let lines = wrapped_lines(width);
             assert!(!lines.is_empty(), "width={width}");
             for line in &lines {

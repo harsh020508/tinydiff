@@ -634,31 +634,26 @@ fn help_overlay_opens_closes_and_fits_from_26_to_120_columns() {
     for width in [26u16, 36, 60, 120] {
         let mut app = app_with(vec![auth_file()]);
         let closed = render(&mut app, width, 24);
-        assert!(!closed.contains("Navigate & Click"), "width={width}");
+        assert!(!closed.contains("Navigate:"), "width={width}");
 
         press(&mut app, KeyCode::Char('?'));
         assert!(app.help_open, "width={width}");
         let opened = render(&mut app, width, 24);
-        assert!(opened.contains("Navigate & Click"), "width={width}");
-        assert!(opened.contains("Review:"), "width={width}");
-        assert!(opened.contains("Keep all:"), "width={width}");
-        assert!(opened.contains("Turn:"), "width={width}");
-        assert!(
-            opened.contains("Notes to AI:") || opened.contains("Notes:"),
-            "width={width}"
-        );
-        assert!(opened.contains("Git:"), "width={width}");
-        assert!(opened.contains("Layout:"), "width={width}");
+        assert!(opened.contains("Navigate:"), "width={width}");
         if width >= 40 {
+            for label in ["Review:", "Turn:", "Notes:", "Git:"] {
+                assert!(opened.contains(label), "width={width}: missing {label}");
+            }
             for phrase in [
-                "a keep change",
-                "x undo change",
-                "u undo last",
+                "a keep",
+                "x revert",
+                "u undo",
                 "A keep all",
-                "s save checkpoint",
-                "R undo turn",
+                "s save",
+                "R rollback",
                 "m note",
                 "S send",
+                "M clear",
                 "g commit",
                 "P push",
                 "b branch",
@@ -670,13 +665,17 @@ fn help_overlay_opens_closes_and_fits_from_26_to_120_columns() {
                 );
             }
         }
+        if width >= 60 {
+            assert!(opened.contains("View:"), "width={width}: {opened}");
+            assert!(opened.contains("CLI:"), "width={width}: {opened}");
+        }
         if width >= 120 {
             for group in [
-                "Review: a keep change · x undo change · u undo last action",
-                "Turn: s save checkpoint · R undo turn",
-                "Notes to AI: m note · S send",
-                "Git: g commit · P push · b branch · L lock",
-                "Layout: [ ] · w · z · q",
+                "Review: a keep · x revert · u undo · A keep all",
+                "Turn: s save checkpoint · R rollback · m note · S send",
+                "Notes: M clear · g commit (Tab suggests) · P push",
+                "Git: b branch · L lock · c copy · C copy note",
+                "View: w wrap · z expand · ← → pan · [ ] resize · ? help · q quit",
             ] {
                 assert!(opened.contains(group), "width={width}: {opened}");
             }
@@ -720,7 +719,7 @@ fn footer_question_mark_opens_the_help_overlay() {
         assert!(right > left, "width={width}");
         let _ = app.click(left + 1, y);
         assert!(app.help_open, "width={width}");
-        assert!(render(&mut app, width, 24).contains("Navigate & Click"));
+        assert!(render(&mut app, width, 24).contains("Navigate:"));
         press(&mut app, KeyCode::Esc);
     }
 }
