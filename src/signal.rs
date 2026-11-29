@@ -235,7 +235,11 @@ pub fn execute(request: &SignalRequest) -> SignalOutcome {
         }
     }
 
-    if rail_alive(&session) {
+    // An explicit launch (`tinydiff <agent>` / `tinydiff run`) always asks for
+    // a fresh rail beside this agent. A stale lock from another window — or a
+    // reused PID — must not silently suppress it and leave only the agent
+    // visible. Passive hook events still honor a live rail.
+    if !request.event.is_launch() && rail_alive(&session) {
         return outcome(protocol, SignalAction::RailAlive, Some(repo), started, None);
     }
 

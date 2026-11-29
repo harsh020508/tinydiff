@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use tinydiff::agents::SignalEvent;
-use tinydiff::session::{self, EnvSnapshot, Session, SessionPaths};
+use tinydiff::session::{self, EnvSnapshot, LockFile, Session, SessionPaths};
 use tinydiff::signal::{self, SignalAction, SignalRequest};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -83,6 +83,38 @@ fn launch_event_clears_dismissal_and_spawns_rail() {
     let focus = session::read_focus(&session).expect("focus written");
     assert_eq!(focus.repo_root, root.to_string_lossy());
     assert_eq!(focus.agent, "opencode");
+
+    let _ = fs::remove_dir_all(home);
+}
+
+#[test]
+fn launch_event_ignores_a_stale_or_borrowed_rail_lock() {
+    let home = temp_home("launch-lock");
+    let root = repo(&home, "app");
+    let session = session(&home);
+
+    // A live PID in the lockfile (e.g. a rail in another window or a reused
+    // PID) used to suppress the explicit launch and leave only the agent.
+    session::write_lock(
+        &session,
+        &LockFile {
+            pid: std::process::id(),
+            launched_at: None,
+            dismissed_repo: None,
+            dismissed_at: None,
+        },
+    )
+    .expect("write lock");
+
+    let passive = signal::execute(&request("opencode", SignalEvent::CwdChanged, &home, &root));
+    assert_eq!(passive.action, SignalAction::RailAlive);
+
+    let launch = signal::execute(&request("opencode", SignalEvent::Launch, &home, &root));
+    assert_ne!(
+        launch.action,
+        SignalAction::RailAlive,
+        "explicit launch must always ask for its own rail"
+    );
 
     let _ = fs::remove_dir_all(home);
 }

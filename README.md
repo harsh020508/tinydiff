@@ -68,7 +68,7 @@ tinydiff codex
 tinydiff gemini
 ```
 
-Every supported agent works the same way — `qwen`, `copilot`, `cursor`, `droid`, `cline` — and trailing arguments are forwarded to the agent (`tinydiff claude --resume`).
+Every supported agent works the same way — `qwen`, `copilot`, `cursor`, `droid`, `cline` — and trailing arguments are forwarded to the agent (`tinydiff claude --resume`). They use the current directory by default; set `TINYDIFF_REPO` to an absolute project path to open that same project from any terminal, even outside a Git checkout.
 
 Already sitting in the pane you want to keep? Split it in place instead:
 
@@ -263,8 +263,8 @@ tinydiff signal --agent AGENT --event EVENT [--dry-run]
 - **100% local & offline:** Zero telemetry, zero external LLM calls; network traffic only happens when you confirm `P`.
 - **Pure Git CLI plumbing:** No `libgit2`, no `syntect`, no bundled syntax database.
 - **Non-blocking worker:** Git commands run off the UI thread with `GIT_TERMINAL_PROMPT=0` so missing credentials never freeze the rail.
-- **Lean single binary:** Stripped release binary measures **1.76 MB** (Rust `1.88+`).
-- **Verified cross-platform:** **240** Rust tests and **5** npm launcher tests pass across Ubuntu, macOS, Windows, and MSRV `1.88`.
+- **Lean single binary:** Stripped release binary measures **1,864,192 bytes (1.78 MiB)** (Rust `1.88+`).
+- **Verified cross-platform:** **242** Rust tests and **5** npm launcher tests pass across Ubuntu, macOS, Windows, and MSRV `1.88`.
 
 ## Diagnostics
 

@@ -57,4 +57,10 @@ All notable changes to `tinydiff` will be documented in this file.
 - `tinydiff open`, `tinydiff uninstall`, and npm platform packages for
   `darwin-arm64`, `darwin-x64`, `linux-arm64`, `linux-x64`, `win32-arm64` and
   `win32-x64`.
+- One-command `tinydiff <agent>` launches the agent and rail together in one
+  native terminal window, with `--here` in-place splits, trailing-argument
+  forwarding, per-window focus keys, and `TINYDIFF_REPO` to pin a project when
+  launched outside a Git checkout.
+- Fixed live theme refresh so atomic agent `/theme` writes and OSC 11 terminal
+  changes update the rail without stale palettes.
 - Homebrew formula generation from release checksums.

@@ -151,7 +151,7 @@ jobs:
   release:
     name: GitHub Release
     needs: [build, verify]
-    if: needs.verify.outputs.dry_run != 'true'
+    if: needs.verify.outputs.dry_run != 'true' && !contains(needs.verify.outputs.version, '-')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -184,6 +184,10 @@ jobs:
         with:
           body_path: RELEASE_NOTES.md
           files: dist/*
+          overwrite_files: true
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
 
   crates:
     name: Publish to crates.io
@@ -252,6 +256,7 @@ jobs:
           fi
 
       - name: Stage native binaries into platform packages
+        if: steps.auth.outputs.ok == 'true'
         shell: bash
         run: |
           set -euo pipefail

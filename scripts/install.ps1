@@ -41,11 +41,13 @@ function Get-ReleaseFile([string]$Uri, [string]$OutFile) {
 }
 
 try {
-    if ($env:PROCESSOR_ARCHITECTURE -ne "AMD64") {
-        throw "no prebuilt Windows binary for $env:PROCESSOR_ARCHITECTURE; use 'cargo install tinydiff' or the npm package"
+    $arch = $env:PROCESSOR_ARCHITECTURE
+    $target = switch ($arch) {
+        "AMD64" { "x86_64-pc-windows-msvc" }
+        "ARM64" { "aarch64-pc-windows-msvc" }
+        default { throw "no prebuilt Windows binary for $arch; use 'cargo install tinydiff' or the npm package" }
     }
 
-    $target = "x86_64-pc-windows-msvc"
     $archive = "tinydiff-$target.zip"
     if ($Version -eq "latest") {
         $base = "https://github.com/$Repo/releases/latest/download"
