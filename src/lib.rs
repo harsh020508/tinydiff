@@ -1,13 +1,26 @@
 //! tinydiff core engine.
 //!
-//! Milestone 1 provides the read-only Git engine ([`git`]) and the single-hunk
-//! patch layer ([`patch`]). Milestone 2 adds the interactive rail: accordion
-//! state ([`app`]), the threaded event loop ([`event`]), the debounced watcher
-//! ([`watcher`]), word-diff/syntax tinting ([`highlight`]), clipboard support
-//! ([`clipboard`]) and the narrow renderer ([`ui`]). Milestone 3 adds the
-//! per-window session layer ([`session`]), the detached terminal launcher
-//! ([`launcher`]), the fast hook path ([`signal`]) and the agent adapters
-//! ([`agents`]).
+//! The crate is a small, dependency-light pipeline behind the rail:
+//!
+//! - [`git`] discovers the repository and parses unified diffs into scopes,
+//!   files, hunks and lines; [`patch`] stages, reverts and undoes single hunks
+//!   and owns the persistent revert journal.
+//! - [`checkpoint`] writes shadow turn snapshots under `refs/tinydiff/*` and
+//!   restores them without touching `HEAD`, the index or `git stash`.
+//! - [`app`] holds accordion/selection/prompt state, [`event`] runs the threaded
+//!   worker and terminal loop, [`watcher`] debounces filesystem events, and
+//!   [`ui`] renders the narrow rail plus its header, list, footer and help
+//!   overlay.
+//! - [`review`] keeps queued review notes per repository, [`highlight`] builds
+//!   word-diff spans, and [`clipboard`] copies text with an OSC 52 fallback.
+//! - [`session`] keys per-window state and focus IPC, [`launcher`] detects
+//!   terminals, spawns detached splits and installs the `tinydiff run` git
+//!   shim, and [`signal`] is the fast, protocol-sensitive hook path.
+//! - [`agents`] installs and verifies vendor hook integrations, [`push_lock`]
+//!   owns the Push Lock marker, managed `pre-push` hook, one-time push token
+//!   and command guard, and [`terminal_colors`] detects terminal appearance.
+//! - [`theme`] resolves live palettes (including generated upstream themes)
+//!   from agent config and OSC 11 replies.
 
 pub mod agents;
 pub mod app;

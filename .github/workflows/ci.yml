@@ -35,6 +35,16 @@ jobs:
       - name: npm launcher tests
         run: node --test npm/tinydiff/test/launcher.test.js
 
+  package:
+    name: package (locked)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify the crate packages cleanly
+        run: cargo package --locked
+
   msrv:
     name: msrv (1.88)
     runs-on: ubuntu-latest
