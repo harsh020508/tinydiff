@@ -154,14 +154,36 @@ jobs:
     if: needs.verify.outputs.dry_run != 'true'
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
+
+      # Release notes come from the matching CHANGELOG.md section, so the
+      # published body is the same text the repo documents.
+      - name: Extract release notes
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          awk -v ver="$VERSION" '
+            index($0, "## [" ver "]") == 1 { flag = 1; next }
+            /^## \[/ { flag = 0 }
+            flag
+          ' CHANGELOG.md > RELEASE_NOTES.md
+          if [ ! -s RELEASE_NOTES.md ]; then
+            echo "::error::CHANGELOG.md has no section for $VERSION"
+            exit 1
+          fi
+          cat RELEASE_NOTES.md
+
       - uses: actions/download-artifact@v5
         with:
           path: dist
           merge-multiple: true
+
       - uses: softprops/action-gh-release@v2
         with:
+          body_path: RELEASE_NOTES.md
           files: dist/*
-          generate_release_notes: true
 
   crates:
     name: Publish to crates.io
@@ -169,21 +191,32 @@ jobs:
     # Pre-release tags (rc/beta/alpha) never publish as stable releases.
     if: needs.verify.outputs.dry_run != 'true' && !contains(needs.verify.outputs.version, '-')
     runs-on: ubuntu-latest
+    # A missing token must never fail the run: the GitHub Release is the
+    # primary artifact and the crate can be published later by hand.
+    env:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     steps:
       - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Publish crate
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        if: env.CARGO_REGISTRY_TOKEN != ''
         run: cargo publish --locked
+
+      - name: Skip crates.io (no CARGO_REGISTRY_TOKEN secret)
+        if: env.CARGO_REGISTRY_TOKEN == ''
+        run: echo "::warning::CARGO_REGISTRY_TOKEN is not set; skipping the crates.io publish."
 
   npm:
     name: Publish npm packages
     needs: [build, verify]
     if: needs.verify.outputs.dry_run != 'true' && !contains(needs.verify.outputs.version, '-')
     runs-on: ubuntu-latest
+    # Same rule as crates.io: an absent NPM_TOKEN skips publishing instead of
+    # turning the release run red.
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
     steps:
       - uses: actions/checkout@v5
 
@@ -222,8 +255,7 @@ jobs:
           find npm/platforms -type f -path "*/bin/*" -print
 
       - name: Publish platform packages
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        if: env.NODE_AUTH_TOKEN != ''
         shell: bash
         run: |
           set -euo pipefail
@@ -232,9 +264,12 @@ jobs:
           done
 
       - name: Publish tinydiff
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        if: env.NODE_AUTH_TOKEN != ''
         run: npm publish ./npm/tinydiff --access public
+
+      - name: Skip npm (no NPM_TOKEN secret)
+        if: env.NODE_AUTH_TOKEN == ''
+        run: echo "::warning::NPM_TOKEN is not set; skipping the npm publish."
 
   npm-package:
     name: Package npm (dry run)
