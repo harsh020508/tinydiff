@@ -6,6 +6,7 @@ A slim, always-on terminal git diff rail that opens alongside CLI coding agents 
 [![Release](https://img.shields.io/github/v/release/harsh020508/tinydiff?style=flat)](https://github.com/harsh020508/tinydiff/releases)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange?style=flat)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-6e7681?style=flat)](#install)
 
 [Why tinydiff](#why-tinydiff) · [Install](#install) · [Features](#features) · [Themes](#themes) · [Keybindings](#keybindings) · [Agents & Terminals](#supported-agents-and-terminals) · [Under the hood](#under-the-hood)
 
