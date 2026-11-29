@@ -39,13 +39,7 @@ fn main() {
     write_page(out, "feature-push-lock.html", 640, 210, &push_lock());
     write_page(out, "feature-workflow.html", 720, 260, &workflow());
     write_page(out, "themes-showcase.html", 720, 280, &themes());
-    write_page(
-        out,
-        "social-preview.html",
-        640,
-        320,
-        &social(&binary_size),
-    );
+    write_page(out, "social-preview.html", 640, 320, &social(&binary_size));
     println!("rendered real Ratatui buffers into {}", out.display());
 }
 
@@ -251,7 +245,11 @@ fn buffer_html(buffer: &Buffer, class: &str) -> String {
             if run_style.as_ref() != Some(&style) {
                 if let Some(previous) = &run_style {
                     if !run.is_empty() {
-                        let _ = write!(html, "<span class=\"c\" style=\"{}\">{run}</span>", css_style(previous));
+                        let _ = write!(
+                            html,
+                            "<span class=\"c\" style=\"{}\">{run}</span>",
+                            css_style(previous)
+                        );
                     }
                 }
                 run.clear();
@@ -261,7 +259,11 @@ fn buffer_html(buffer: &Buffer, class: &str) -> String {
         }
         if let Some(previous) = &run_style {
             if !run.is_empty() {
-                let _ = write!(html, "<span class=\"c\" style=\"{}\">{run}</span>", css_style(previous));
+                let _ = write!(
+                    html,
+                    "<span class=\"c\" style=\"{}\">{run}</span>",
+                    css_style(previous)
+                );
             }
         }
         html.push_str("</div>");
@@ -568,12 +570,7 @@ fn workflow() -> String {
         58,
         10,
     );
-    let branch = prompt_state(
-        PromptKind::BranchPicker { selected: 1 },
-        "",
-        40,
-        10,
-    );
+    let branch = prompt_state(PromptKind::BranchPicker { selected: 1 }, "", 40, 10);
     let env = prompt_state(
         PromptKind::ConfirmStageEnv {
             name: ".env".to_string(),
