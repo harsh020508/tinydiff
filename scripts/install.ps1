@@ -6,6 +6,7 @@
 #   -Version v0.1.0        install a specific release
 #   -InstallDir C:\path    install somewhere other than %LOCALAPPDATA%\tinydiff\bin
 #   -NoSetup               download and install, but skip `tinydiff setup`
+#   TINYDIFF_REPO=owner/repo  use a fork (directory paths are ignored)
 
 param(
     [string]$Version = "latest",
@@ -14,7 +15,13 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$Repo = if ($env:TINYDIFF_REPO) { $env:TINYDIFF_REPO } else { "harsh020508/tinydiff" }
+# The agent launcher also uses TINYDIFF_REPO, but there it means a project
+# directory. Only an `owner/repo` slug is meaningful to the installer.
+$configuredRepo = $env:TINYDIFF_REPO
+$Repo = "harsh020508/tinydiff"
+if ($configuredRepo -and $configuredRepo -match '^[^/\s:]+/[^/\s]+$') {
+    $Repo = $configuredRepo
+}
 
 function Write-Info([string]$Message) {
     Write-Host "tinydiff: $Message"

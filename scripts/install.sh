@@ -7,12 +7,18 @@
 # Overrides:
 #   TINYDIFF_VERSION=v0.1.0     install a specific release
 #   TINYDIFF_INSTALL_DIR=...    install somewhere other than ~/.local/bin
-#   TINYDIFF_REPO=owner/repo    use a fork
+#   TINYDIFF_REPO=owner/repo    use a fork (directory paths are ignored)
 #   TINYDIFF_SHELL=bash|zsh|fish  override shell detection
 
 set -eu
 
-REPO="${TINYDIFF_REPO:-harsh020508/tinydiff}"
+REPO="harsh020508/tinydiff"
+# The agent launcher also uses TINYDIFF_REPO, but there it means a project
+# directory. Only an `owner/repo` slug is meaningful to the installer.
+case "${TINYDIFF_REPO:-}" in
+  */*/* | *:* | *\\*) ;;
+  */*) REPO="$TINYDIFF_REPO" ;;
+esac
 VERSION="${TINYDIFF_VERSION:-latest}"
 INSTALL_DIR="${TINYDIFF_INSTALL_DIR:-$HOME/.local/bin}"
 RUN_SETUP=1
