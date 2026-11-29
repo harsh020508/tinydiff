@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use tinydiff::launcher::{self, TerminalKind};
-use tinydiff::session::EnvSnapshot;
+use tinydiff::session::{self, EnvSnapshot, WT_WINDOW_ENV};
 
 fn args(list: &[&str]) -> Vec<String> {
     list.iter().map(|value| value.to_string()).collect()
@@ -167,14 +167,22 @@ fn windows_opens_one_new_terminal_window() {
     .expect("wt window plan");
 
     assert_eq!(plan.program, "wt");
-    assert_eq!(plan.args[..3], ["-w", "new", "-d"]);
+    assert_eq!(plan.args[0], "-w");
+    assert!(
+        plan.args[1].starts_with("tinydiff-"),
+        "unique window id: {:?}",
+        plan.args
+    );
+    let window_id = plan.args[1].clone();
+    assert_eq!(plan.args[2], "-d");
     assert_eq!(plan.args[3], r"C:\Users\Lucky\My Project");
     assert_eq!(&plan.args[4..7], ["powershell", "-NoExit", "-Command"]);
     let script = &plan.args[7];
-    assert!(
-        script.starts_with(r"& 'C:\Users\Lucky\cargo bin\tinydiff.exe' 'run' '--here' '--' "),
-        "{script}"
+    let prefix = format!(
+        "$env:{WT_WINDOW_ENV}='{}'; & 'C:\\Users\\Lucky\\cargo bin\\tinydiff.exe' 'run' '--here' '--' ",
+        window_id.replace('\'', "''")
     );
+    assert!(script.starts_with(&prefix), "{script}");
     assert!(script.contains(r"'C:\Users\Lucky\AppData\Roaming\npm\opencode.cmd'"));
     assert!(script.ends_with("'--resume'"), "{script}");
     // No recursion: the new window re-enters through `run --here`, never the
@@ -240,6 +248,42 @@ fn windows_path_case_still_resolves_cmd_shim_and_window() {
     .expect("wt window plan");
     assert_eq!(plan.program, "wt");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_split_targets_the_window_created_by_the_launcher() {
+    let plan = launcher::split_plan_with_window_id(
+        TerminalKind::WindowsTerminal { wsl: false },
+        Path::new(r"C:\repo"),
+        Path::new(r"C:\bin\tinydiff.exe"),
+        "pane-shared",
+        Some("opencode"),
+        Some("tinydiff-abc"),
+    )
+    .expect("wt split");
+    assert_eq!(plan.args[..2], ["-w", "tinydiff-abc"]);
+
+    let wsl = launcher::split_plan_with_window_id(
+        TerminalKind::WindowsTerminal { wsl: true },
+        Path::new(r"C:\repo"),
+        Path::new(r"C:\bin\tinydiff.exe"),
+        "pane-shared",
+        Some("opencode"),
+        Some("tinydiff-abc"),
+    )
+    .expect("wsl wt split");
+    assert_eq!(wsl.args[..2], ["/c", "wt.exe"]);
+    assert_eq!(wsl.args[2..4], ["-w", "tinydiff-abc"]);
+}
+
+#[test]
+fn window_env_gives_each_windows_terminal_its_own_session_key() {
+    let env = EnvSnapshot::from_pairs(&[(WT_WINDOW_ENV, "tinydiff-abc")]);
+    assert_eq!(session::detect_window_key(&env), "wt-tinydiff-abc");
+
+    let plain = EnvSnapshot::from_pairs(&[("WT_SESSION", "guid")]);
+    assert_eq!(session::detect_window_key(&plain), "wt");
 }
 
 #[cfg(unix)]

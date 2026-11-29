@@ -11,8 +11,9 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::session::EnvSnapshot;
+use crate::session::{EnvSnapshot, WT_WINDOW_ENV};
 
 /// Terminal or multiplexer the rail was launched from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,9 +168,22 @@ pub fn split_plan(
     window_key: &str,
     agent: Option<&str>,
 ) -> Option<SplitPlan> {
+    split_plan_with_window_id(terminal, repo, exe, window_key, agent, None)
+}
+
+/// Same as [`split_plan`], but targets an explicit Windows Terminal window id.
+pub fn split_plan_with_window_id(
+    terminal: TerminalKind,
+    repo: &Path,
+    exe: &Path,
+    window_key: &str,
+    agent: Option<&str>,
+    window_id: Option<&str>,
+) -> Option<SplitPlan> {
     let bin = exe.to_string_lossy().into_owned();
     let cwd = repo.to_string_lossy().into_owned();
     let key = quote_for_shell(window_key);
+    let wt_window = window_id.unwrap_or("0").to_string();
 
     let (program, args): (String, Vec<String>) = match terminal {
         TerminalKind::Tmux => {
@@ -198,7 +212,7 @@ pub fn split_plan(
         TerminalKind::WindowsTerminal { wsl: false } => {
             let mut args = vec![
                 "-w".to_string(),
-                "0".to_string(),
+                wt_window.clone(),
                 "split-pane".to_string(),
                 "-V".to_string(),
                 "-s".to_string(),
@@ -226,7 +240,7 @@ pub fn split_plan(
                 "/c".to_string(),
                 "wt.exe".to_string(),
                 "-w".to_string(),
-                "0".to_string(),
+                wt_window.clone(),
                 "split-pane".to_string(),
                 "-V".to_string(),
                 "-s".to_string(),
@@ -400,7 +414,13 @@ pub fn launch_paired(
             error: Some("cannot resolve the tinydiff executable".to_string()),
         };
     };
-    let Some(plan) = split_plan(terminal, repo, &exe, window_key, agent) else {
+    let wt_window = if matches!(terminal, TerminalKind::WindowsTerminal { .. }) {
+        env.get(WT_WINDOW_ENV).filter(|id| !id.is_empty())
+    } else {
+        None
+    };
+    let Some(plan) = split_plan_with_window_id(terminal, repo, &exe, window_key, agent, wt_window)
+    else {
         return LaunchOutcome {
             terminal,
             spawned: false,
@@ -1051,6 +1071,17 @@ fn quote_for_shell(value: &str) -> String {
     }
 }
 
+/// A fresh Windows Terminal window id for one `tinydiff <agent>` launch.
+/// Targeting this id instead of `-w 0` avoids depending on the detached split
+/// process knowing which window is current.
+fn wt_window_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("tinydiff-{}-{nanos}", std::process::id())
+}
+
 // ---------------------------------------------------------------------------
 // `tinydiff <agent>`: one command, one separate split window
 
@@ -1138,7 +1169,12 @@ fn ps_quote(text: &str) -> String {
 ///
 /// `&` is required so a quoted executable path is invoked instead of being
 /// echoed as a string (this survives paths containing spaces).
-pub fn powershell_command(exe: &Path, agent_program: &str, agent_args: &[String]) -> String {
+pub fn powershell_command(
+    exe: &Path,
+    agent_program: &str,
+    agent_args: &[String],
+    window_id: Option<&str>,
+) -> String {
     let mut parts = here_command(exe, agent_program, agent_args).into_iter();
     let exe_part = parts.next().unwrap_or_default();
     let rest: Vec<String> = parts.map(|part| ps_quote(&part)).collect();
@@ -1147,7 +1183,10 @@ pub fn powershell_command(exe: &Path, agent_program: &str, agent_args: &[String]
         command.push(' ');
         command.push_str(&rest.join(" "));
     }
-    command
+    match window_id {
+        Some(id) => format!("$env:{WT_WINDOW_ENV}={}; {command}", ps_quote(id)),
+        None => command,
+    }
 }
 
 fn sh_join(parts: &[String]) -> String {
@@ -1161,9 +1200,9 @@ fn sh_join(parts: &[String]) -> String {
 /// New window running the paired agent plus its rail, or `None` when this
 /// terminal has no way to open one.
 ///
-/// Windows always goes through a fresh Windows Terminal window (`wt -w new`),
-/// which is the one pattern that cannot recurse: the new window has its own
-/// `WT_SESSION`, and the `tinydiff run --here` inside it does the split.
+/// Windows always goes through a fresh, explicitly named Windows Terminal
+/// window, which is the one pattern that cannot recurse: the new window has
+/// its own id, and the `tinydiff run --here` inside it splits that exact window.
 pub fn agent_window_plan_with(
     terminal: TerminalKind,
     cwd: &Path,
@@ -1176,13 +1215,14 @@ pub fn agent_window_plan_with(
     let inner = here_command(exe, agent_program, agent_args);
 
     if cfg!(windows) {
-        let script = powershell_command(exe, agent_program, agent_args);
         if available("wt") {
+            let window_id = wt_window_id();
+            let script = powershell_command(exe, agent_program, agent_args, Some(&window_id));
             return Some(WindowPlan {
                 program: "wt".to_string(),
                 args: vec![
                     "-w".to_string(),
-                    "new".to_string(),
+                    window_id,
                     "-d".to_string(),
                     cwd_text,
                     "powershell".to_string(),
@@ -1194,6 +1234,7 @@ pub fn agent_window_plan_with(
             });
         }
         if available("powershell") {
+            let script = powershell_command(exe, agent_program, agent_args, None);
             return Some(WindowPlan {
                 program: "cmd.exe".to_string(),
                 args: vec![

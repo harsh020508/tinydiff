@@ -264,7 +264,7 @@ tinydiff signal --agent AGENT --event EVENT [--dry-run]
 - **Pure Git CLI plumbing:** No `libgit2`, no `syntect`, no bundled syntax database.
 - **Non-blocking worker:** Git commands run off the UI thread with `GIT_TERMINAL_PROMPT=0` so missing credentials never freeze the rail.
 - **Lean single binary:** Stripped release binary measures **1.76 MB** (Rust `1.88+`).
-- **Verified cross-platform:** **238** Rust tests and **5** npm launcher tests pass across Ubuntu, macOS, Windows, and MSRV `1.88`.
+- **Verified cross-platform:** **240** Rust tests and **5** npm launcher tests pass across Ubuntu, macOS, Windows, and MSRV `1.88`.
 
 ## Diagnostics
 
