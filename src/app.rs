@@ -229,6 +229,10 @@ pub struct App {
     pub undo_len: usize,
     /// Per-repository Push Lock state, mirrored from the marker file.
     pub push_locked: bool,
+    /// `core.hooksPath` is custom, so no managed `pre-push` hook is installed.
+    pub hooks_path_custom: bool,
+    /// Scope of the last applied scan, used to keep notes across a scope hop.
+    last_scan_scope: Option<Scope>,
     pub staged_count: usize,
     pub unstaged_count: usize,
     pub ahead_count: usize,
@@ -275,6 +279,7 @@ pub struct App {
 impl App {
     pub fn new(root: PathBuf, options: Options) -> Self {
         let push_locked = crate::push_lock::is_push_locked(&root);
+        let hooks_path_custom = crate::push_lock::uses_custom_hooks_path(&root);
         let agent = std::env::var("TINYDIFF_AGENT")
             .ok()
             .map(|value| value.trim().to_string())
@@ -321,6 +326,8 @@ impl App {
             prompt: None,
             undo_len: 0,
             push_locked,
+            hooks_path_custom,
+            last_scan_scope: None,
             staged_count: 0,
             unstaged_count: 0,
             ahead_count: 0,
@@ -817,7 +824,16 @@ impl App {
         });
 
         self.files = files;
-        self.review_queue.prune_repo_files(&self.root, &self.files);
+        // Review notes survive a scope switch: a note attached in `Turn` must
+        // not disappear just because the rail hopped through `All` or `Commit`.
+        // A refresh inside the same scope still prunes vanished files/hunks.
+        let scope_switched = self
+            .last_scan_scope
+            .is_some_and(|previous| previous != self.scope);
+        self.last_scan_scope = Some(self.scope);
+        if !scope_switched {
+            self.review_queue.prune_repo_files(&self.root, &self.files);
+        }
         self.previous = self
             .files
             .iter()
@@ -1236,12 +1252,13 @@ impl App {
         // pre-rollback working tree directly (no job needed — the worker
         // thread does not own checkpoint plumbing).
         if let Some(safety) = self.turn_rollback_stack.last().cloned() {
-            if self.undo_turn_roll_back(&safety).is_ok() {
-                jobs.push(Job {
+            match self.undo_turn_roll_back(&safety) {
+                Ok(()) => jobs.push(Job {
                     root: self.root.clone(),
                     scope: self.scope,
                     action: JobAction::Refresh,
-                });
+                }),
+                Err(error) => self.toast(format!("Undo rollback failed: {error}"), true),
             }
             return;
         }
@@ -1254,7 +1271,7 @@ impl App {
                 self.turn_rollback_stack.pop();
                 self.toast(
                     format!(
-                        "Undone rollback — restored {}\n",
+                        "Undone rollback — restored {}",
                         safety.oid.chars().take(7).collect::<String>()
                     ),
                     false,
@@ -2021,6 +2038,7 @@ impl App {
         self.committed = None;
         self.flash = None;
         self.push_locked = crate::push_lock::is_push_locked(&self.root);
+        self.hooks_path_custom = crate::push_lock::uses_custom_hooks_path(&self.root);
         self.staged_count = 0;
         self.unstaged_count = 0;
         self.ahead_count = 0;

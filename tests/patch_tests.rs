@@ -178,6 +178,32 @@ fn stage_hunk_accepts_only_the_focused_hunk_of_three() {
 }
 
 #[test]
+fn stale_hunk_revert_aborts_without_touching_the_file() {
+    let working = TestRepo::new("stale-hunk");
+    let base = numbered_file();
+    working.write("src/app.rs", &base);
+    working.commit("base");
+    working.write("src/app.rs", &edited(&base, &[6, 15, 25]));
+
+    let repo = working.repo();
+    let files = repo.changes(Scope::Unreviewed).expect("scan");
+    let change = &files[0];
+    assert_eq!(change.hunks.len(), 3);
+
+    // Mutate a context line inside the captured hunk behind the rail's back.
+    let moved = edited(&base, &[6, 15, 25]).replace("line 14\n", "line 14 MOVED\n");
+    working.write("src/app.rs", &moved);
+
+    let mut undo = UndoStack::new();
+    match revert_hunk(&repo, change, 1, &mut undo) {
+        Err(PatchError::StaleHunk { path }) => assert_eq!(path, "src/app.rs"),
+        other => panic!("expected StaleHunk, got {other:?}"),
+    }
+    assert_eq!(working.read("src/app.rs"), moved, "file must be untouched");
+    assert!(undo.is_empty(), "nothing is recorded for a skipped revert");
+}
+
+#[test]
 fn revert_hunk_touches_one_hunk_and_undo_restores_it() {
     let working = TestRepo::new("revert");
     let base = numbered_file();

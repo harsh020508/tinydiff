@@ -7,7 +7,7 @@ use super::{
     AgentError, HookSpec, InstallReport, StdoutProtocol, VerifyStatus,
 };
 
-const EVENTS: [&str; 2] = ["SessionStart", "SessionEnd"];
+const EVENTS: [&str; 3] = ["SessionStart", "BeforeTool", "SessionEnd"];
 
 pub struct Qwen;
 
@@ -21,6 +21,12 @@ fn specs() -> Vec<HookSpec> {
             .matcher("*")
             .name("tinydiff")
             .timeout(2000),
+        // Qwen Code inherits Gemini CLI's pre-tool hook contract.
+        HookSpec::new("BeforeTool", "cwd")
+            .matcher("run_shell_command")
+            .name("tinydiff-guard")
+            .timeout(2000)
+            .guard_push(),
         HookSpec::new("SessionEnd", "end")
             .matcher("*")
             .name("tinydiff")

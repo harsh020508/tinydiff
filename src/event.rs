@@ -271,7 +271,15 @@ fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>) {
             }
             JobAction::Undo => match undo_last(&repository, &mut undo) {
                 Ok(Some(action)) => message = Some(format!("restored {}", action.path)),
-                Ok(None) => message = Some("nothing to undo".to_string()),
+                // A fresh session has an empty in-memory stack; fall back to the
+                // newest persisted journal entry so reverts survive a restart.
+                Ok(None) => match crate::patch::restore_latest_journal(&repository) {
+                    Ok(Some(action)) => {
+                        message = Some(format!("restored {} (journal)", action.path));
+                    }
+                    Ok(None) => message = Some("nothing to undo".to_string()),
+                    Err(err) => error = Some(err.to_string()),
+                },
                 Err(err) => error = Some(err.to_string()),
             },
             JobAction::StageAll => match repository.stage_all() {
@@ -353,7 +361,12 @@ fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>) {
             changes,
             message,
             error,
-            undo_len: undo.len(),
+            undo_len: undo.len()
+                + if undo.is_empty() {
+                    crate::patch::journal_len(&repository)
+                } else {
+                    0
+                },
             unreviewed_dirty,
             staged_count,
             unstaged_count,

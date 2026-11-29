@@ -64,7 +64,7 @@ const JSON_CASES: [JsonCase; 6] = [
         file: ".gemini/settings.json",
         event: "SessionStart",
         wrapped: true,
-        managed: 3,
+        managed: 4,
     },
     JsonCase {
         id: "droid",

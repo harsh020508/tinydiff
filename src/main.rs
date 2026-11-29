@@ -107,6 +107,18 @@ enum Command {
         /// Adapter id, e.g. claude or opencode
         #[arg(long, value_name = "AGENT")]
         agent: String,
+        /// Command to inspect instead of reading a hook payload from stdin
+        #[arg(long, value_name = "CMD")]
+        command: Option<String>,
+    },
+    /// List or restore persisted revert journal entries
+    Undo {
+        /// Print the journal entries (newest first)
+        #[arg(long)]
+        list: bool,
+        /// Restore one journal entry by id
+        #[arg(long, value_name = "ID")]
+        restore: Option<String>,
     },
     /// Hook entry point (stdout is protocol-sensitive)
     Signal {
@@ -189,19 +201,23 @@ fn guard_command(value: &Value) -> String {
     String::new()
 }
 
-fn run_guard(kind: &str, _agent: &str) -> ExitCode {
+fn run_guard(kind: &str, _agent: &str, direct_command: Option<String>) -> ExitCode {
     if kind != "push" {
         eprintln!("tinydiff: unknown guard `{kind}` (expected `push`)");
         return ExitCode::FAILURE;
     }
     let mut input = String::new();
-    let _ = io::stdin().read_to_string(&mut input);
+    if direct_command.is_none() {
+        let _ = io::stdin().read_to_string(&mut input);
+    }
     let hook_input = serde_json::from_str::<Value>(&input).ok();
     let cwd = hook_input
         .as_ref()
         .and_then(guard_cwd)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    let command = hook_input.as_ref().map(guard_command).unwrap_or_default();
+    let command = direct_command
+        .or_else(|| hook_input.as_ref().map(guard_command))
+        .unwrap_or_default();
     match tinydiff::push_lock::guard_reason(&cwd, &command) {
         Some(reason) => {
             eprintln!("{reason}");
@@ -209,6 +225,50 @@ fn run_guard(kind: &str, _agent: &str) -> ExitCode {
         }
         None => ExitCode::SUCCESS,
     }
+}
+
+fn run_undo(list: bool, restore: Option<String>) -> ExitCode {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let repo = match Repo::open(&cwd) {
+        Ok(repo) => repo,
+        Err(error) => {
+            eprintln!("tinydiff: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Some(id) = restore {
+        return match tinydiff::patch::restore_journal(&repo, &id) {
+            Ok(action) => {
+                println!("tinydiff: restored {}", action.path);
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("tinydiff: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let entries = tinydiff::patch::journal_entries(&repo);
+    if entries.is_empty() {
+        println!("tinydiff: no undo journal entries");
+        return ExitCode::SUCCESS;
+    }
+    if !list {
+        println!("tinydiff: undo journal (newest first)");
+    }
+    for entry in entries {
+        println!(
+            "{}  {:<32} {}",
+            entry.id,
+            entry.path,
+            if entry.restored {
+                "restored"
+            } else {
+                "available"
+            }
+        );
+    }
+    ExitCode::SUCCESS
 }
 
 fn main() -> ExitCode {
@@ -223,7 +283,12 @@ fn run_command(command: Command) -> ExitCode {
     let env = EnvSnapshot::from_process();
     let ctx = AdapterContext::from_env(&env);
     match command {
-        Command::Guard { kind, agent } => run_guard(&kind, &agent),
+        Command::Guard {
+            kind,
+            agent,
+            command,
+        } => run_guard(&kind, &agent, command),
+        Command::Undo { list, restore } => run_undo(list, restore),
         Command::Signal {
             agent,
             event,
@@ -499,12 +564,22 @@ fn run_wrapped_agent(command: &[String], env: &EnvSnapshot) -> ExitCode {
         _ => {}
     }
 
-    let status = std::process::Command::new(program)
+    // A temporary PATH shim blocks agent `git push` even for adapters without a
+    // documented pre-tool hook. It is removed when this function returns.
+    let shim = std::env::current_exe()
+        .ok()
+        .and_then(|exe| tinydiff::launcher::install_git_shim(&exe));
+    let mut child = std::process::Command::new(program);
+    child
         .args(&command[1..])
         .stdin(std::process::Stdio::inherit())
         .stdout(std::process::Stdio::inherit())
-        .stderr(std::process::Stdio::inherit())
-        .status();
+        .stderr(std::process::Stdio::inherit());
+    if let Some(shim) = &shim {
+        shim.apply(&mut child);
+    }
+    let status = child.status();
+    drop(shim);
 
     let _ = signal::execute(&SignalRequest {
         agent,

@@ -9,7 +9,7 @@ use super::{
     AgentError, HookSpec, InstallReport, StdoutProtocol, VerifyStatus,
 };
 
-const EVENTS: [&str; 3] = ["SessionStart", "BeforeAgent", "SessionEnd"];
+const EVENTS: [&str; 4] = ["SessionStart", "BeforeAgent", "BeforeTool", "SessionEnd"];
 
 pub struct Gemini;
 
@@ -27,6 +27,12 @@ fn specs() -> Vec<HookSpec> {
             .matcher("*")
             .name("tinydiff")
             .timeout(2000),
+        // Gemini's documented pre-tool hook; matcher is the shell tool name.
+        HookSpec::new("BeforeTool", "cwd")
+            .matcher("run_shell_command")
+            .name("tinydiff-guard")
+            .timeout(2000)
+            .guard_push(),
         HookSpec::new("SessionEnd", "end")
             .matcher("*")
             .name("tinydiff")
