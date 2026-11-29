@@ -424,6 +424,19 @@ fn theme_watch_ignores_unrelated_file_noise() {
         wait_theme_changed(&rx, Duration::from_secs(2)),
         "watcher must report the targeted write"
     );
+    // Wait for a real quiet period: the debounced primer may arrive after the
+    // first drain, especially on Windows, and would otherwise be mistaken for
+    // an event caused by the unrelated writes below.
+    let quiet_deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let mut last_event = std::time::Instant::now();
+    while last_event.elapsed() < Duration::from_millis(700)
+        && std::time::Instant::now() < quiet_deadline
+    {
+        if rx.try_recv().is_ok() {
+            last_event = std::time::Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     while rx.try_recv().is_ok() {}
 
     let noise = dir.join("unrelated.log");
