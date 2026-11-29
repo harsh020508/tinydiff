@@ -233,6 +233,24 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # A missing or unusable token must not fail the release: check it
+      # authenticates before any publish, and skip with a warning if it does not.
+      - name: Check npm credentials
+        id: auth
+        shell: bash
+        run: |
+          set -uo pipefail
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::NPM_TOKEN is not set; skipping the npm publish."
+          elif user="$(npm whoami 2>/dev/null)"; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            echo "authenticated with npm as $user"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::NPM_TOKEN does not authenticate with the npm registry; skipping the npm publish."
+          fi
+
       - name: Stage native binaries into platform packages
         shell: bash
         run: |
@@ -255,7 +273,7 @@ jobs:
           find npm/platforms -type f -path "*/bin/*" -print
 
       - name: Publish platform packages
-        if: env.NODE_AUTH_TOKEN != ''
+        if: steps.auth.outputs.ok == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -264,12 +282,8 @@ jobs:
           done
 
       - name: Publish tinydiff
-        if: env.NODE_AUTH_TOKEN != ''
+        if: steps.auth.outputs.ok == 'true'
         run: npm publish ./npm/tinydiff --access public
-
-      - name: Skip npm (no NPM_TOKEN secret)
-        if: env.NODE_AUTH_TOKEN == ''
-        run: echo "::warning::NPM_TOKEN is not set; skipping the npm publish."
 
   npm-package:
     name: Package npm (dry run)
