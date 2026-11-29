@@ -16,6 +16,20 @@ use serde::{Deserialize, Serialize};
 /// A lock younger than this is treated as a rail that is still starting up.
 const LAUNCH_GRACE_SECS: u64 = 2;
 
+/// Windows environment keys are case-insensitive (`Path` and `PATH` are the
+/// same variable); Unix keys are not. Normalising here keeps every lookup in
+/// the app consistent regardless of how the shell spelled the key.
+fn env_key(key: &str) -> String {
+    #[cfg(windows)]
+    {
+        key.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        key.to_string()
+    }
+}
+
 /// Snapshot of the process environment, injectable for tests.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EnvSnapshot {
@@ -24,20 +38,22 @@ pub struct EnvSnapshot {
 
 impl EnvSnapshot {
     pub fn from_process() -> Self {
-        let vars = std::env::vars().collect();
+        let vars = std::env::vars()
+            .map(|(key, value)| (env_key(&key), value))
+            .collect();
         EnvSnapshot { vars }
     }
 
     pub fn from_pairs(pairs: &[(&str, &str)]) -> Self {
         let vars = pairs
             .iter()
-            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .map(|(key, value)| (env_key(key), (*value).to_string()))
             .collect();
         EnvSnapshot { vars }
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.vars.get(key).map(String::as_str)
+        self.vars.get(&env_key(key)).map(String::as_str)
     }
 
     /// Global pause switch from the PRD.
