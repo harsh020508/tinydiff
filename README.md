@@ -14,73 +14,46 @@ A slim, always-on terminal git diff rail that opens alongside CLI coding agents 
 
 ## Why tinydiff
 
-CLI agents are fast; review is not. These are the problems developers keep reporting, and what tinydiff does about each one.
+CLI agents write faster than people can review. Five recurring problems, and the feature that fixes each:
 
-**Diffs scroll out of reach before you can read them.**
-Agents write faster than terminal scrollback, so changes get rubber-stamped or pulled into an IDE to be read properly.
-→ **Live diff rail** — keeps the current turn's hunks beside the agent, one row per change, while it works.
-Sources: [r/ClaudeAI](https://www.reddit.com/r/ClaudeAI/comments/1w1atmj/anyone_using_claude_code_in_the_terminal_how_do/) · [r/ExperiencedDevs](https://www.reddit.com/r/ExperiencedDevs/comments/1y5bh5q/how_do_you_review_code_changes_that_claude_code/) · [r/ClaudeCode](https://www.reddit.com/r/ClaudeCode/comments/1vqun37/im_new_to_claude_code_and_am_baffled_by_the_way/) · [X @jeremytwei](https://x.com/jeremytwei/status/2015886793955229705) · [X @steipete](https://x.com/steipete/status/1956465968835915897) · [X @bcherny](https://x.com/bcherny/status/2007179861115511237)
+- **Changes scroll out of reach.** Agents outwrite terminal scrollback, so diffs get rubber-stamped or read in an IDE.
+  **Fix:** **Live diff rail** keeps this turn's hunks beside the agent — [r/ClaudeAI](https://www.reddit.com/r/ClaudeAI/comments/1w1atmj/anyone_using_claude_code_in_the_terminal_how_do/) · [r/ExperiencedDevs](https://www.reddit.com/r/ExperiencedDevs/comments/1y5bh5q/how_do_you_review_code_changes_that_claude_code/) · [r/ClaudeCode](https://www.reddit.com/r/ClaudeCode/comments/1vqun37/im_new_to_claude_code_and_am_baffled_by_the_way/) · [X @jeremytwei](https://x.com/jeremytwei/status/2015886793955229705) · [X @steipete](https://x.com/steipete/status/1956465968835915897) · [X @bcherny](https://x.com/bcherny/status/2007179861115511237)
 
-**Agent rewind misses changes made through the shell.**
-Built-in `/rewind` often ignores files edited by bash commands or subagents, leaving a half-reverted working tree.
-→ **Turn rollback (`R`)** — snapshots every turn and restores the whole worktree, including shell edits, before you commit anything.
-Sources: [r/ClaudeAI — rewind and bash](https://www.reddit.com/r/ClaudeAI/comments/1u8cgpc/claude_codes_rewind_isnt_an_undo_button_it_doesnt/) · [r/ClaudeAI — what rewind tracks](https://www.reddit.com/r/ClaudeAI/comments/1xjl1ue/before_you_trust_rewind_in_claude_code_check/)
+- **Rewind misses shell edits.** `/rewind` skips files changed through bash or subagents, leaving a half-reverted tree.
+  **Fix:** **Turn rollback (`R`)** restores the whole worktree, shell edits included — [r/ClaudeAI — rewind and bash](https://www.reddit.com/r/ClaudeAI/comments/1u8cgpc/claude_codes_rewind_isnt_an_undo_button_it_doesnt/) · [r/ClaudeAI — what rewind tracks](https://www.reddit.com/r/ClaudeAI/comments/1xjl1ue/before_you_trust_rewind_in_claude_code_check/)
 
-**"Never push" in `CLAUDE.md` is not a lock.**
-Agents push anyway, and route around naive deny patterns with `git -C`, wrappers or `--no-verify`.
-→ **Push Lock (`L`)** — blocks agent pushes until you press `P` or unlock, and the guard sees through the same wrappers.
-Sources: [r/ClaudeCode — agent pushed anyway](https://www.reddit.com/r/ClaudeCode/comments/1x5pm53/my_agent_pushed_to_git_after_i_told_it_not_to/) · [r/ClaudeCode — `git -C` bypass](https://www.reddit.com/r/ClaudeCode/comments/1x5tbps/your_deny_rule_for_git_push_doesnt_stop_git_c/) · [r/ClaudeCode — stopping unauthorized commits](https://www.reddit.com/r/ClaudeCode/comments/1sqtmjf/stop_commit_without_permission/)
+- **"Never push" is not a lock.** Agents push anyway and dodge naive rules with `git -C`, wrappers or `--no-verify`.
+  **Fix:** **Push Lock (`L`)** blocks agent pushes; `P` still pushes when you confirm — [r/ClaudeCode — pushed anyway](https://www.reddit.com/r/ClaudeCode/comments/1x5pm53/my_agent_pushed_to_git_after_i_told_it_not_to/) · [r/ClaudeCode — `git -C` bypass](https://www.reddit.com/r/ClaudeCode/comments/1x5tbps/your_deny_rule_for_git_push_doesnt_stop_git_c/) · [r/ClaudeCode — unauthorized commits](https://www.reddit.com/r/ClaudeCode/comments/1sqtmjf/stop_commit_without_permission/)
 
-**Unignored `.env` files reach staging.**
-Secrets slip into commits when agents stage quickly and nobody reads the file list.
-→ **`.env` guard** — asks before staging or committing an unignored `.env`, while letting `.env.example` and similar templates through.
-Sources: [r/ClaudeAI — committing `.env`](https://www.reddit.com/r/ClaudeAI/comments/1ps32uj/just_claude_casually_wanting_to_commit_the_env/) · [r/ClaudeAI — `.env` default reads](https://www.reddit.com/r/ClaudeAI/comments/1lgudw2/security_claude_code_reads_env_files_by_default/) · [X @matthieunapoli](https://x.com/matthieunapoli/status/1990092916690501957)
+- **Unignored `.env` files reach staging.** Secrets slip in when agents stage fast and nobody reads the list.
+  **Fix:** **`.env` guard** asks before staging or committing one; `.env.example` passes — [r/ClaudeAI — committing `.env`](https://www.reddit.com/r/ClaudeAI/comments/1ps32uj/just_claude_casually_wanting_to_commit_the_env/) · [r/ClaudeAI — default reads](https://www.reddit.com/r/ClaudeAI/comments/1lgudw2/security_claude_code_reads_env_files_by_default/) · [X @matthieunapoli](https://x.com/matthieunapoli/status/1990092916690501957)
 
-**Branch and worktree cleanup interrupts the session.**
-Switching branches or tidying agent worktrees by hand is error-prone mid-review.
-→ **Branch picker (`b`)** — switches local branches and carries dirty changes with a `[y/N]` prompt instead of discarding them.
-Sources: [r/ClaudeCode — worktree and branch cleanup](https://www.reddit.com/r/ClaudeCode/comments/1xmvmyk/the_scary_part_of_parallel_agents_in_worktrees_is/)
+- **Branch cleanup interrupts review.** Switching or tidying worktrees by hand is error-prone mid-session.
+  **Fix:** **Branch picker (`b`)** switches and carries dirty changes behind a `[y/N]` prompt — [r/ClaudeCode — worktree cleanup](https://www.reddit.com/r/ClaudeCode/comments/1xmvmyk/the_scary_part_of_parallel_agents_in_worktrees_is/)
 
 ## Install
 
-macOS and Linux:
-
 ```sh
+# macOS / Linux
 curl -fsSL https://raw.githubusercontent.com/harsh020508/tinydiff/main/scripts/install.sh | sh
-```
 
-Windows PowerShell:
-
-```powershell
+# Windows PowerShell
 irm https://raw.githubusercontent.com/harsh020508/tinydiff/main/scripts/install.ps1 | iex
-```
 
-Package managers:
-
-```sh
+# Package managers (cargo needs Rust 1.88+)
 brew install harsh020508/tap/tinydiff && tinydiff setup
 npm i -g @tinydiff/cli && tinydiff setup
 cargo install tinydiff && tinydiff setup
 ```
 
-Building from crates.io needs Rust **1.88+**. `tinydiff setup` installs hook integrations for every agent it detects; `tinydiff setup --all` installs all adapters.
-
-To try it without touching agent configs, wrap the agent:
-
-```sh
-tinydiff run -- claude
-```
-
-The wrapper opens the rail, adds a temporary `git` shim to the child `PATH` that blocks locked pushes, and removes both when the agent exits.
-
-Other entry points: `tinydiff open` opens the rail now, `tinydiff undo --list` shows persisted reverts, `tinydiff doctor` validates installs and hooks, and `tinydiff uninstall` removes every managed hook.
+`tinydiff setup` installs hooks for the agents it detects (`--all` for every adapter). To try it without touching configs, run `tinydiff run -- claude`: the rail opens and a temporary `git` shim blocks locked pushes for that session. Also: `tinydiff open`, `tinydiff undo --list`, `tinydiff doctor`, `tinydiff uninstall`.
 
 ### Everyday flow
 
-1. Run your CLI coding agent normally. `tinydiff` opens beside it in a slim rail and tracks changes live.
-2. Review hunks by clicking or pressing `↑↓`; press `a` to keep a change, `x` to undo it (`u` restores even across restarts), `m` then `S` to send notes back to the agent, or `R` to roll back the whole turn.
-3. Press `g` to commit (hit `Tab` to accept the instant local commit message suggestion) and `P` then `y` to push. No raw git commands, no AI tokens.
-4. Click `Push: Locked` or press `L` to block agents from pushing on their own.
+1. Run your agent; the rail opens beside it and tracks changes live.
+2. `↑↓` or click a hunk: `a` keeps it, `x` reverts it, `u` restores it, `m` then `S` sends notes, `R` rolls back the turn.
+3. `g` commits (`Tab` accepts the suggestion); `P` then `y` pushes.
+4. `L` or the `Push: Locked` pill blocks agent pushes.
 
 ## Features
 
