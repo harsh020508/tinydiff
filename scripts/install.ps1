@@ -5,13 +5,13 @@
 # Overrides:
 #   -Version v0.1.0        install a specific release
 #   -InstallDir C:\path    install somewhere other than %LOCALAPPDATA%\tinydiff\bin
-#   -NoSetup               download and install, but skip `tinydiff setup`
+#   -Setup                 also run `tinydiff setup` to wire agent hooks
 #   TINYDIFF_REPO=owner/repo  use a fork (directory paths are ignored)
 
 param(
     [string]$Version = "latest",
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "tinydiff\bin"),
-    [switch]$NoSetup
+    [switch]$Setup
 )
 
 $ErrorActionPreference = "Stop"
@@ -28,7 +28,7 @@ function Write-Info([string]$Message) {
 }
 
 function No-Release {
-    throw "no published release for $Repo yet; use 'npm i -g @tinydiff/cli && tinydiff setup' or 'cargo install tinydiff && tinydiff setup'"
+    throw "no published release found for $Repo; install from a checkout with 'cargo install --path .' or see https://github.com/$Repo/releases"
 }
 
 function Get-ReleaseFile([string]$Uri, [string]$OutFile) {
@@ -92,18 +92,7 @@ try {
     }
     $env:Path = "$InstallDir;$env:Path" -replace ';;', ';'
 
-    $profilePath = [string]$PROFILE
-    if ($profilePath) {
-        $profileDir = Split-Path -Parent $profilePath
-        if ($profileDir -and -not (Test-Path -LiteralPath $profileDir)) {
-            New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
-        }
-        if (-not (Test-Path -LiteralPath $profilePath)) {
-            Set-Content -LiteralPath $profilePath -Value "# tinydiff profile"
-        }
-    }
-
-    if (-not $NoSetup) {
+    if ($Setup) {
         Write-Info "configuring detected agents"
         & $exe setup
         if ($LASTEXITCODE -ne 0) {
@@ -111,8 +100,8 @@ try {
         }
     }
 
-    Write-Host "tinydiff: ready - reload: . `$PROFILE"
-    Write-Host "tinydiff: test:   cd <repo> && claude  (or opencode)"
+    Write-Host "tinydiff: ready - open a new terminal so PATH updates"
+    Write-Host "tinydiff: test:   cd <repo> && tinydiff claude  (or tinydiff opencode)"
     Write-Host "tinydiff: manual: cd <repo> && tinydiff open"
 }
 catch {

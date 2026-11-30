@@ -1264,6 +1264,22 @@ pub fn run_doctor(ctx: &AdapterContext, env: &EnvSnapshot, cwd: &Path) -> Doctor
             CheckStatus::Warn,
             "core.hooksPath is custom: no pre-push hook is installed (agent guard + run shim only)",
         ));
+    } else if crate::push_lock::has_unsupported_hook(cwd) {
+        checks.push(check(
+            "push lock hooks",
+            CheckStatus::Warn,
+            "the existing pre-push hook is not a shell script: left untouched (agent guard + run shim only)",
+        ));
+    }
+    if let Some(hook) = crate::push_lock::pre_push_hook_path(cwd) {
+        checks.push(check(
+            "push lock scope",
+            CheckStatus::Ok,
+            format!(
+                "repository-wide, shared by every worktree · {}",
+                hook.display()
+            ),
+        ));
     }
     for adapter in all() {
         checks.push(check(

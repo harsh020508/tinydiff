@@ -37,6 +37,18 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# `cargo binstall tinydiff` resolves the same GitHub Release archives.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/tinydiff-{ target }{ archive-suffix }"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
+
+[package.metadata.binstall.overrides.aarch64-pc-windows-msvc]
+pkg-fmt = "zip"
+
 [profile.release]
 opt-level = "z"
 lto = true

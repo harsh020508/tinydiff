@@ -1,0 +1,25 @@
+name: Theme drift
+
+# Compares src/theme/generated.rs with the live upstream OpenCode themes. That
+# check depends on another project's branch, so it runs on a schedule instead
+# of blocking every pull request.
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generated:
+    name: check generated themes
+    runs-on: ubuntu-latest
+    # Upstream drift is news, not a failure of this repository.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check src/theme/generated.rs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/gen-themes.mjs --check

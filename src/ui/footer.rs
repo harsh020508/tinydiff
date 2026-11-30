@@ -243,12 +243,18 @@ fn candidate_texts(
     notes: usize,
     ticker: bool,
     custom_lock: bool,
+    unsupported_hook: bool,
 ) -> Vec<(String, Option<Pill>)> {
     let mut out = Vec::new();
     if custom_lock {
         // Concise footer notice: the hook is bypassed, only the agent guard
         // and the `tinydiff run` shim protect this repository.
         out.push(("! hooksPath custom".to_string(), None));
+    }
+    if !custom_lock && unsupported_hook {
+        // The user's `pre-push` is a Python/Node/Ruby script: it was left
+        // untouched instead of being corrupted with shell code.
+        out.push(("! pre-push not shell".to_string(), None));
     }
     if staged > 0 {
         out.push((format!("{staged} staged · g commit"), Some(Pill::Staged)));
@@ -304,7 +310,7 @@ pub fn workflow_line(width: usize, staged: usize, ahead: usize) -> String {
     let budget = width
         .saturating_sub((1 + PAD_X + PAD_X) as usize)
         .saturating_sub(help.chars().count());
-    let candidates = candidate_texts(staged, ahead, 0, false, false);
+    let candidates = candidate_texts(staged, ahead, 0, false, false, false);
     let chosen = fit_candidates(budget, &candidates);
     let mut text = String::from(" ");
     for (index, (segment, _)) in chosen.iter().enumerate() {
@@ -335,6 +341,7 @@ fn workflow_spans(app: &mut App, width: usize, theme: &Theme, area: Rect) -> Vec
         app.review_queue.count(),
         app.ticker,
         app.push_locked && app.hooks_path_custom,
+        app.push_locked && app.hook_unsupported,
     );
     let chosen = fit_candidates(width, &candidates);
     let key_style = Style::default().fg(theme.text);

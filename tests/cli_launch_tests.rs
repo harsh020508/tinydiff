@@ -133,7 +133,7 @@ fn split_plan_carries_the_paired_agent() {
     )
     .expect("tmux split");
     let joined = tmux.args.join(" ");
-    assert!(joined.contains("--agent opencode"), "{}", joined);
+    assert!(joined.contains("--agent 'opencode'"), "{}", joined);
     assert!(joined.contains("--follow"), "{}", joined);
 
     let wt = launcher::split_plan(

@@ -2,7 +2,7 @@
 # tinydiff one-line installer for macOS and Linux.
 #
 #   curl -fsSL https://raw.githubusercontent.com/harsh020508/tinydiff/main/scripts/install.sh | sh
-#   curl -fsSL .../install.sh | sh -s -- --no-setup
+#   curl -fsSL .../install.sh | sh -s -- --setup   # also wire agent hooks
 #
 # Overrides:
 #   TINYDIFF_VERSION=v0.1.0     install a specific release
@@ -21,13 +21,16 @@ case "${TINYDIFF_REPO:-}" in
 esac
 VERSION="${TINYDIFF_VERSION:-latest}"
 INSTALL_DIR="${TINYDIFF_INSTALL_DIR:-$HOME/.local/bin}"
-RUN_SETUP=1
+# Installing the binary is all a `tinydiff <agent>` launch needs, so agent
+# configs under $HOME are only edited when the user asks for it.
+RUN_SETUP=0
 
 for arg in "$@"; do
   case "$arg" in
+    --setup) RUN_SETUP=1 ;;
     --no-setup) RUN_SETUP=0 ;;
     -h | --help)
-      printf 'usage: install.sh [--no-setup]\n'
+      printf 'usage: install.sh [--setup]\n  --setup  also run `tinydiff setup` to wire agent hooks\n'
       exit 0
       ;;
     *)
@@ -70,6 +73,32 @@ case "$os_part-$arch_part" in
   *) die "no prebuilt binary for $os_part-$arch_part" ;;
 esac
 
+# The gnu build targets an older glibc, but Alpine and very old distros still
+# need the statically linked musl binary (published for linux-x64).
+glibc_supports_gnu_build() {
+  version="$(ldd --version 2>/dev/null | head -n 1 || true)"
+  case "$version" in
+    *musl*) return 1 ;;
+    '') return 0 ;;
+  esac
+  printf '%s\n' "$version" | awk '
+    {
+      for (i = 1; i <= NF; i++) {
+        if ($i ~ /^[0-9]+\.[0-9]+/) {
+          split($i, v, ".")
+          exit (v[1] > 2 || (v[1] == 2 && v[2] >= 17)) ? 0 : 1
+        }
+      }
+      exit 1
+    }
+  '
+}
+
+if [ "$os_part-$arch_part" = "linux-x64" ] && ! glibc_supports_gnu_build; then
+  target="x86_64-unknown-linux-musl"
+  info "this system's C library is too old for the gnu build; using the static musl binary"
+fi
+
 if [ "$VERSION" = "latest" ]; then
   base="https://github.com/$REPO/releases/latest/download"
 else
@@ -82,7 +111,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 no_release() {
-  die "no published release for $REPO yet; use 'npm i -g @tinydiff/cli && tinydiff setup' or 'cargo install tinydiff && tinydiff setup'"
+  die "no published release found for $REPO; install from a checkout with 'cargo install --path .' or see https://github.com/$REPO/releases"
 }
 
 download() {

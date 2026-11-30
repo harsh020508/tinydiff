@@ -234,6 +234,9 @@ pub struct App {
     pub push_locked: bool,
     /// `core.hooksPath` is custom, so no managed `pre-push` hook is installed.
     pub hooks_path_custom: bool,
+    /// The existing `pre-push` hook is not a shell script: injecting the
+    /// managed block would break it, so the file was left untouched.
+    pub hook_unsupported: bool,
     /// Scope of the last applied scan, used to keep notes across a scope hop.
     last_scan_scope: Option<Scope>,
     pub staged_count: usize,
@@ -283,6 +286,7 @@ impl App {
     pub fn new(root: PathBuf, options: Options) -> Self {
         let push_locked = crate::push_lock::is_push_locked(&root);
         let hooks_path_custom = crate::push_lock::uses_custom_hooks_path(&root);
+        let hook_unsupported = crate::push_lock::has_unsupported_hook(&root);
         // Pairing precedence: explicit `--agent`, the launcher's env var, then
         // this window's `focus.json`. Without one of these the rail resolved
         // the `shell` palette and watched no agent config at all, which is why
@@ -352,6 +356,7 @@ impl App {
             undo_len: 0,
             push_locked,
             hooks_path_custom,
+            hook_unsupported,
             last_scan_scope: None,
             staged_count: 0,
             unstaged_count: 0,
@@ -1237,13 +1242,16 @@ impl App {
     /// `L`: flip the marker and the managed pre-push hook for this repository.
     pub fn toggle_push_lock(&mut self) {
         match crate::push_lock::toggle_push_lock(&self.root) {
-            Ok((locked, _status)) => {
+            Ok((locked, status)) => {
                 self.push_locked = locked;
+                self.hook_unsupported = crate::push_lock::has_unsupported_hook(&self.root);
                 self.toast(
-                    if locked {
-                        "Push locked — AI blocked (P still pushes)"
-                    } else {
-                        "Push unlocked"
+                    match (locked, status) {
+                        (true, crate::push_lock::HookStatus::UnsupportedHook) => {
+                            "Push locked — pre-push left untouched (not a shell hook)"
+                        }
+                        (true, _) => "Push locked — AI blocked (P still pushes)",
+                        (false, _) => "Push unlocked",
                     },
                     false,
                 );
@@ -2069,6 +2077,7 @@ impl App {
         self.flash = None;
         self.push_locked = crate::push_lock::is_push_locked(&self.root);
         self.hooks_path_custom = crate::push_lock::uses_custom_hooks_path(&self.root);
+        self.hook_unsupported = crate::push_lock::has_unsupported_hook(&self.root);
         self.staged_count = 0;
         self.unstaged_count = 0;
         self.ahead_count = 0;

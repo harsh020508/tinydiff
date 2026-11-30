@@ -130,6 +130,14 @@ enum Command {
         /// Command to inspect instead of reading a hook payload from stdin
         #[arg(long, value_name = "CMD")]
         command: Option<String>,
+        /// Structured argv from the `git` shim (`guard push --agent shim -- <git args>`);
+        /// keeps argument boundaries that a flattened command string loses
+        #[arg(
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            value_name = "ARG"
+        )]
+        args: Vec<String>,
     },
     /// List or restore persisted revert journal entries
     Undo {
@@ -221,13 +229,18 @@ fn guard_command(value: &Value) -> String {
     String::new()
 }
 
-fn run_guard(kind: &str, _agent: &str, direct_command: Option<String>) -> ExitCode {
+fn run_guard(
+    kind: &str,
+    _agent: &str,
+    direct_command: Option<String>,
+    argv: Vec<String>,
+) -> ExitCode {
     if kind != "push" {
         eprintln!("tinydiff: unknown guard `{kind}` (expected `push`)");
         return ExitCode::FAILURE;
     }
     let mut input = String::new();
-    if direct_command.is_none() {
+    if direct_command.is_none() && argv.is_empty() {
         let _ = io::stdin().read_to_string(&mut input);
     }
     let hook_input = serde_json::from_str::<Value>(&input).ok();
@@ -235,10 +248,18 @@ fn run_guard(kind: &str, _agent: &str, direct_command: Option<String>) -> ExitCo
         .as_ref()
         .and_then(guard_cwd)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    let command = direct_command
-        .or_else(|| hook_input.as_ref().map(guard_command))
-        .unwrap_or_default();
-    match tinydiff::push_lock::guard_reason(&cwd, &command) {
+    // The shim passes the real argv, so a path containing spaces (`git -C "my
+    // dir" push`) keeps its boundaries. A flattened `--command` string is only
+    // the fallback for hook payloads that carry one.
+    let reason = if !argv.is_empty() {
+        tinydiff::push_lock::guard_argv_reason(&cwd, &argv)
+    } else {
+        let command = direct_command
+            .or_else(|| hook_input.as_ref().map(guard_command))
+            .unwrap_or_default();
+        tinydiff::push_lock::guard_reason(&cwd, &command)
+    };
+    match reason {
         Some(reason) => {
             eprintln!("{reason}");
             ExitCode::from(2)
@@ -355,7 +376,8 @@ fn run_command(command: Command) -> ExitCode {
             kind,
             agent,
             command,
-        } => run_guard(&kind, &agent, command),
+            args,
+        } => run_guard(&kind, &agent, command, args),
         Command::Undo { list, restore } => run_undo(list, restore),
         Command::Signal {
             agent,
