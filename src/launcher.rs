@@ -196,13 +196,13 @@ pub fn split_plan_with_window_id(
 ) -> Option<SplitPlan> {
     let bin = exe.to_string_lossy().into_owned();
     let cwd = repo.to_string_lossy().into_owned();
-    let key = quote_for_shell(window_key);
+    let key = shell_quote(window_key);
     let wt_window = window_id.unwrap_or("0").to_string();
 
     let (program, args): (String, Vec<String>) = match terminal {
         TerminalKind::Tmux => {
             let agent_flag = agent
-                .map(|id| format!(" --agent {}", quote_for_shell(id)))
+                .map(|id| format!(" --agent {}", shell_quote(id)))
                 .unwrap_or_default();
             (
                 "tmux".to_string(),
@@ -216,7 +216,7 @@ pub fn split_plan_with_window_id(
                     cwd.clone(),
                     format!(
                         "{} --follow --window-key {}{}",
-                        quote_for_shell(&bin),
+                        shell_quote(&bin),
                         key,
                         agent_flag
                     ),
@@ -319,12 +319,12 @@ pub fn split_plan_with_window_id(
         }
         TerminalKind::ITerm2 => {
             let agent_flag = agent
-                .map(|id| format!(" --agent {}", quote_for_shell(id)))
+                .map(|id| format!(" --agent {}", shell_quote(id)))
                 .unwrap_or_default();
             let launch_cmd = format!(
                 "cd {} && {} --follow --window-key {}{}",
-                quote_for_shell(&cwd),
-                quote_for_shell(&bin),
+                shell_quote(&cwd),
+                shell_quote(&bin),
                 key,
                 agent_flag
             );
@@ -1004,7 +1004,7 @@ fn real_git_path() -> Option<PathBuf> {
     })
 }
 
-#[cfg(unix)]
+/// Single-quote a value for a POSIX shell: nothing inside expands.
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
@@ -1023,10 +1023,13 @@ pub fn install_git_shim(binary: &Path) -> Option<PathShim> {
         .unwrap_or(0);
     let dir = std::env::temp_dir().join(format!("tinydiff-shim-{}-{stamp}", std::process::id()));
     std::fs::create_dir_all(&dir).ok()?;
+    // `-- "$@"` keeps one argument per array entry, so `git -C "my dir" push`
+    // reaches the guard as a `-C` with the value `my dir` instead of a
+    // flattened string the guard would misread as `-C my dir`.
     let script = format!(
         "#!/bin/sh\n# tinydiff-managed git shim\n\
-         if {binary} guard push --agent shim --command \"git $*\" >/dev/null 2>&1; then :; else\n\
-           {binary} guard push --agent shim --command \"git $*\" >&2\n\
+         if {binary} guard push --agent shim -- \"$@\" >/dev/null 2>&1; then :; else\n\
+           {binary} guard push --agent shim -- \"$@\" >&2\n\
            exit 1\n\
          fi\n\
          shim_dir=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\n\
@@ -1057,12 +1060,15 @@ pub fn install_git_shim(binary: &Path) -> Option<PathShim> {
     let dir = std::env::temp_dir().join(format!("tinydiff-shim-{}-{stamp}", std::process::id()));
     std::fs::create_dir_all(&dir).ok()?;
     let dir_text = dir.to_string_lossy().into_owned();
+    // `%*` is the raw tail of the command line, so quotes the caller wrote
+    // survive (`-C "my dir"`); wrapping it in `--command "git %*"` would
+    // flatten them and let a path with spaces slip through.
     let script = format!(
         "@echo off\r\n\
          rem tinydiff-managed git shim\r\n\
-         \"{bin}\" guard push --agent shim --command \"git %*\" >nul 2>&1\r\n\
+         \"{bin}\" guard push --agent shim -- %* >nul 2>&1\r\n\
          if errorlevel 2 (\r\n\
-           \"{bin}\" guard push --agent shim --command \"git %*\" 1>&2\r\n\
+           \"{bin}\" guard push --agent shim -- %* 1>&2\r\n\
            exit /b 1\r\n\
          )\r\n\
          set \"PATH=%PATH:{dir};=%\"\r\n\
@@ -1074,15 +1080,6 @@ pub fn install_git_shim(binary: &Path) -> Option<PathShim> {
     std::fs::write(dir.join("git.cmd"), script).ok()?;
     std::fs::write(dir.join("git.bat"), "@echo off\r\n\"%~dp0git.cmd\" %*\r\n").ok()?;
     Some(PathShim { dir })
-}
-
-/// Quote a path or key for the shell that a multiplexer will run it in.
-fn quote_for_shell(value: &str) -> String {
-    if value.contains(' ') || value.contains('\'') {
-        format!("\"{}\"", value.replace('"', "\\\""))
-    } else {
-        value.to_string()
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1204,7 +1201,7 @@ pub fn powershell_command(
 fn sh_join(parts: &[String]) -> String {
     parts
         .iter()
-        .map(|part| quote_for_shell(part))
+        .map(|part| shell_quote(part))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -1453,7 +1450,21 @@ mod tests {
         assert_eq!(plan.program, "tmux");
         let joined = plan.args.join(" ");
         assert!(joined.contains("split-window -h -l 38 -d"));
-        assert!(joined.contains("--follow --window-key pane-shared"));
+        assert!(joined.contains("--follow --window-key 'pane-shared'"));
+    }
+
+    #[test]
+    fn shell_quoting_never_expands_metacharacters() {
+        assert_eq!(shell_quote("/tmp/app"), "'/tmp/app'");
+        assert_eq!(shell_quote("use $HOME"), "'use $HOME'");
+        assert_eq!(shell_quote("a;b"), "'a;b'");
+        assert_eq!(shell_quote("x&y"), "'x&y'");
+        assert_eq!(shell_quote("$(rm -rf /)"), "'$(rm -rf /)'");
+        assert_eq!(shell_quote("`id`"), "'`id`'");
+        assert_eq!(shell_quote("back\\slash"), "'back\\slash'");
+        assert_eq!(shell_quote("two words"), "'two words'");
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
+        assert_eq!(shell_quote("new\nline"), "'new\nline'");
     }
 
     #[test]

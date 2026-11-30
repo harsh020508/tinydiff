@@ -2,6 +2,44 @@
 
 All notable changes to `tinydiff` will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- Push Lock now works in linked worktrees: the marker, allow file and managed
+  `pre-push` hook live in the common git directory, so one lock covers the main
+  checkout and every worktree of the repository.
+- The `PATH` git shim forwards the real argv (`guard push --agent shim -- "$@"`),
+  so a quoted path with spaces can no longer hide a push from the guard.
+- An existing `pre-push` hook that is not a POSIX-shell script (Python, Node,
+  Ruby) is left byte-for-byte untouched instead of being corrupted, and
+  `tinydiff doctor` plus the rail footer report it.
+- Hooks running under `set -u` (`#!/bin/sh -eu`) accept the rail's one-time
+  token instead of failing on an unset variable.
+- Terminal splits single-quote every argument, so `$`, backticks, `;`, `&` and
+  quotes in agent arguments are passed through literally.
+- The agent guard blocks inline `git -c alias.*=push` aliases, `send-pack`,
+  `http-push`, `$`-expanded command words and command substitution.
+- The one-time push nonce is seeded from the OS on Windows as well, instead of
+  being derived from the clock and pid alone.
+- Repository tabs are documented as `1`-`4`, matching the UI cap.
+- The installers no longer edit agent configs unless `--setup` (`-Setup`) is
+  passed, no longer create an empty PowerShell profile, and no longer
+  recommend unpublished registries in their error text.
+- The Linux gnu release build targets an older glibc, and `install.sh` falls
+  back to the static musl binary on systems with an old C library.
+
+### Changed
+
+- README drops the stale binary-size and test-count claims and the unused demo
+  placeholder, and documents the installer setup flag and the real Push Lock
+  limits. SECURITY.md gains supported versions, a response timeline and the new
+  worktree/non-shell/indirection limits.
+- CI moves the upstream theme drift check to its own scheduled, non-blocking
+  workflow, runs tests on the MSRV job, and adds Dependabot. The release
+  workflow scopes `contents: write` to the release job and records skipped
+  registry publishes in the job summary.
+
 ## [0.1.0] - 2026-11-29
 
 ### Review rail

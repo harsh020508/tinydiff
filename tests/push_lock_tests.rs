@@ -11,8 +11,8 @@ use tinydiff::git::Repo;
 #[cfg(unix)]
 use tinydiff::push_lock::ALLOW_FILE;
 use tinydiff::push_lock::{
-    git_dir, is_push_locked, marker_path, set_push_lock, uninstall, HookStatus, BLOCK_REASON,
-    FENCE_END, FENCE_START, LOCK_FILE,
+    git_dir, has_unsupported_hook, is_push_locked, marker_path, set_push_lock, uninstall,
+    HookStatus, BLOCK_REASON, FENCE_END, FENCE_START, LOCK_FILE,
 };
 
 fn resolved_git_dir(root: &Path) -> PathBuf {
@@ -35,6 +35,26 @@ fn seed_hook(root: &Path, text: &str) -> PathBuf {
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     }
     hook
+}
+
+fn common_dir_of(root: &Path) -> PathBuf {
+    let raw = support::git_ok(root, &["rev-parse", "--git-common-dir"]);
+    let path = PathBuf::from(raw);
+    if path.is_absolute() {
+        path
+    } else {
+        root.join(path)
+    }
+}
+
+fn push_refspec(root: &Path, refspec: &str) -> std::process::Output {
+    let mut command = Command::new("git");
+    command
+        .current_dir(root)
+        .env_remove("TINYDIFF_PUSH_TOKEN")
+        .env_remove("TINYDIFF_ALLOW_PUSH")
+        .args(["push", "--porcelain", "origin", refspec]);
+    command.output().expect("git push")
 }
 
 fn guard(exe: &str, root: &Path, payload: &str) -> std::process::Output {
@@ -281,5 +301,143 @@ fn prepush_hook_blocks_bypasses_and_only_the_rail_mints_a_token() {
     assert_eq!(
         support::remote_head(&remote.path, "main"),
         support::head_full(root)
+    );
+}
+
+#[test]
+fn push_lock_covers_every_linked_worktree() {
+    let fixture = support::repo("worktree-lock");
+    let remote = support::bare_repo("worktree-lock-remote");
+    let root = fixture.path();
+    support::add_origin(root, &remote.path);
+    let tree = support::unique_dir("worktree-lock-tree");
+    let tree_path = tree.path.to_string_lossy().into_owned();
+    support::git_ok(root, &["worktree", "add", "-q", "-b", "side", &tree_path]);
+    support::write(&tree.path, "side.txt", "side\n");
+    support::commit_all(&tree.path, "Worktree change");
+
+    assert_eq!(set_push_lock(root, true).unwrap(), HookStatus::Installed);
+    assert!(is_push_locked(&tree.path), "the marker is shared");
+    assert!(
+        root.join(".git/hooks/pre-push").is_file(),
+        "the hook lands where git reads it"
+    );
+    assert!(
+        !tree.path.join(".git/hooks/pre-push").exists(),
+        "a per-worktree hook directory is never written"
+    );
+
+    let blocked = push_refspec(&tree.path, "HEAD:refs/heads/side");
+    assert!(!blocked.status.success(), "worktree push must be blocked");
+    assert!(
+        String::from_utf8_lossy(&blocked.stderr).contains("push blocked by Push Lock"),
+        "{}",
+        String::from_utf8_lossy(&blocked.stderr)
+    );
+
+    // Locking from the worktree covers the main checkout, and unlocking from
+    // the main checkout releases both: one repository-wide lock state.
+    set_push_lock(&tree.path, false).unwrap();
+    assert!(!is_push_locked(root));
+    set_push_lock(&tree.path, true).unwrap();
+    assert!(is_push_locked(root));
+    let blocked = push_refspec(root, "HEAD:refs/heads/main");
+    assert!(!blocked.status.success(), "main push must be blocked");
+
+    set_push_lock(root, false).unwrap();
+    let allowed = push_refspec(&tree.path, "HEAD:refs/heads/side");
+    assert!(
+        allowed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+}
+
+#[test]
+fn non_shell_hooks_are_left_untouched() {
+    let fixture = support::repo("python-hook");
+    let root = fixture.path();
+    let original = "#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n";
+    let hook = common_dir_of(root).join("hooks/pre-push");
+    std::fs::create_dir_all(hook.parent().expect("hooks dir")).unwrap();
+    std::fs::write(&hook, original).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    assert_eq!(
+        set_push_lock(root, true).unwrap(),
+        HookStatus::UnsupportedHook,
+        "a non-shell hook is reported instead of being broken"
+    );
+    assert!(is_push_locked(root), "the marker still guards");
+    assert_eq!(std::fs::read_to_string(&hook).unwrap(), original);
+    assert!(has_unsupported_hook(root));
+
+    assert_eq!(set_push_lock(root, false).unwrap(), HookStatus::Removed);
+    assert_eq!(
+        std::fs::read_to_string(&hook).unwrap(),
+        original,
+        "lock and unlock round-trip byte for byte"
+    );
+}
+
+#[test]
+fn shim_argv_keeps_arguments_with_spaces() {
+    let fixture = support::repo("shim-argv");
+    let root = fixture.path();
+    let exe = env!("CARGO_BIN_EXE_tinydiff");
+    let dir = support::unique_dir("shim-argv-dir");
+    let spaced = dir.path.join("my dir");
+    std::fs::create_dir_all(&spaced).unwrap();
+    let spaced_text = spaced.to_string_lossy().into_owned();
+    let run = |args: &[&str]| {
+        Command::new(exe)
+            .args(["guard", "push", "--agent", "shim", "--"])
+            .args(args)
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .output()
+            .expect("guard argv")
+    };
+
+    assert_eq!(run(&["-C", &spaced_text, "push"]).status.code(), Some(0));
+
+    set_push_lock(root, true).unwrap();
+    assert_eq!(
+        run(&["-C", &spaced_text, "push"]).status.code(),
+        Some(2),
+        "a quoted path with a space must not hide the push"
+    );
+    assert_eq!(
+        run(&["--work-tree", &spaced_text, "push", "--no-verify"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(run(&["-C", &spaced_text, "status"]).status.code(), Some(0));
+    assert_eq!(run(&["send-pack", "origin"]).status.code(), Some(2));
+}
+
+#[cfg(unix)]
+#[test]
+fn strict_shell_hooks_still_accept_the_rail_token() {
+    let fixture = support::repo("strict-hook");
+    let remote = support::bare_repo("strict-hook-remote");
+    let root = fixture.path();
+    support::add_origin(root, &remote.path);
+    support::write(root, "feature.txt", "feature\n");
+    support::commit_all(root, "Add feature");
+    let hook = common_dir_of(root).join("hooks/pre-push");
+    std::fs::create_dir_all(hook.parent().expect("hooks dir")).unwrap();
+    std::fs::write(&hook, "#!/bin/sh -eu\necho user-hook\n").unwrap();
+    set_push_lock(root, true).unwrap();
+
+    let repo = Repo::open(root).expect("repo");
+    assert_eq!(
+        repo.push_current().expect("rail push with -eu hook"),
+        "Pushed to origin/main"
     );
 }

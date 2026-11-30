@@ -14,7 +14,7 @@ use crate::app::App;
 
 /// Plain-English help groups, in display order.
 pub const GROUPS: [&str; 8] = [
-    "Navigate: ↑↓ j k · Enter fold · Tab scope · 1-9 tabs",
+    "Navigate: ↑↓ j k · Enter fold · Tab scope · 1-4 tabs",
     "Mouse: click select · Esc clear",
     "Review: a keep · x revert · u undo · A keep all",
     "Turn: s save checkpoint · R rollback · m note · S send",
@@ -72,8 +72,8 @@ pub fn wrapped_lines(width: usize) -> Vec<String> {
 
 fn compact_group(group: &str) -> &str {
     match group {
-        "Navigate: ↑↓ j k · Enter fold · Tab scope · 1-9 tabs" => {
-            "Navigate: ↑↓ Enter Tab 1-9"
+        "Navigate: ↑↓ j k · Enter fold · Tab scope · 1-4 tabs" => {
+            "Navigate: ↑↓ Enter Tab 1-4"
         }
         "Mouse: click select · Esc clear" => "Mouse: click · Esc",
         "Review: a keep · x revert · u undo · A keep all" => {
@@ -231,7 +231,7 @@ mod tests {
         assert_eq!(
             GROUPS,
             [
-                "Navigate: ↑↓ j k · Enter fold · Tab scope · 1-9 tabs",
+                "Navigate: ↑↓ j k · Enter fold · Tab scope · 1-4 tabs",
                 "Mouse: click select · Esc clear",
                 "Review: a keep · x revert · u undo · A keep all",
                 "Turn: s save checkpoint · R rollback · m note · S send",

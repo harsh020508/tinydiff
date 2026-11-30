@@ -51,14 +51,18 @@ pub const BLOCK_REASON: &str =
 const HOOK_BLOCK: &str = r#"# tinydiff:push-lock:v2:start
 # Managed by tinydiff: only a fresh one-time token minted by the rail's
 # confirmed push may pass. TINYDIFF_ALLOW_PUSH is rejected on purpose.
-if [ -n "${TINYDIFF_ALLOW_PUSH}" ]; then
+# Every variable is expanded with `:-` so a hook running under `set -u`
+# (for example `#!/bin/sh -eu`) does not fail before the checks run.
+if [ -n "${TINYDIFF_ALLOW_PUSH:-}" ]; then
   echo "tinydiff: push blocked by Push Lock (the TINYDIFF_ALLOW_PUSH escape hatch was removed)" >&2
   exit 1
 fi
-tinydiff_git_dir=$(git rev-parse --git-dir 2>/dev/null)
+# The allow file lives in the common git directory, so a linked worktree
+# reads the same one-time token the rail minted.
+tinydiff_git_dir=$(git rev-parse --git-common-dir 2>/dev/null)
 [ -n "$tinydiff_git_dir" ] || tinydiff_git_dir=.git
 tinydiff_allow="$tinydiff_git_dir/tinydiff-push-allow"
-if [ -z "${TINYDIFF_PUSH_TOKEN}" ] || [ ! -f "$tinydiff_allow" ]; then
+if [ -z "${TINYDIFF_PUSH_TOKEN:-}" ] || [ ! -f "$tinydiff_allow" ]; then
   echo "tinydiff: push blocked by Push Lock (press P in tinydiff, or L to unlock)" >&2
   exit 1
 fi
@@ -88,6 +92,8 @@ pub enum HookStatus {
     Removed,
     /// `core.hooksPath` is custom: no hook file was touched.
     CustomHooksPathPreserved,
+    /// The existing hook is not a POSIX-shell script: it was left untouched.
+    UnsupportedHook,
 }
 
 /// Failures raised while resolving or editing repository state.
@@ -146,7 +152,8 @@ fn git_output(root: &Path, args: &[&str]) -> Result<String, PushLockError> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Resolve `<git_dir>` with Git, including linked worktrees.
+/// Resolve `<git_dir>` with Git. In a linked worktree this is the per-worktree
+/// directory under `<main>/.git/worktrees/<name>`.
 pub fn git_dir(root: &Path) -> Result<PathBuf, PushLockError> {
     let raw = git_output(root, &["rev-parse", "--git-dir"])?;
     if raw.is_empty() {
@@ -160,14 +167,33 @@ pub fn git_dir(root: &Path) -> Result<PathBuf, PushLockError> {
     }
 }
 
-/// Path of the lock marker for `root`.
+/// Resolve the *common* git directory: the shared `.git` that every linked
+/// worktree of a repository points at.
+///
+/// Hooks and the lock marker live here, because that is the single directory
+/// git reads `pre-push` from and the only place where one lock state can cover
+/// every worktree of the repository.
+pub fn common_dir(root: &Path) -> Result<PathBuf, PushLockError> {
+    let raw = git_output(root, &["rev-parse", "--git-common-dir"])?;
+    if raw.is_empty() {
+        return Err(PushLockError::NotARepo(root.to_path_buf()));
+    }
+    let path = PathBuf::from(raw);
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Ok(root.join(path))
+    }
+}
+
+/// Path of the lock marker for `root` (repository-wide, shared by worktrees).
 pub fn marker_path(root: &Path) -> Result<PathBuf, PushLockError> {
-    Ok(git_dir(root)?.join(LOCK_FILE))
+    Ok(common_dir(root)?.join(LOCK_FILE))
 }
 
 /// Path of the short-lived allow file for `root`.
 pub fn allow_path(root: &Path) -> Result<PathBuf, PushLockError> {
-    Ok(git_dir(root)?.join(ALLOW_FILE))
+    Ok(common_dir(root)?.join(ALLOW_FILE))
 }
 
 /// `true` when Push Lock is active for this repository.
@@ -178,6 +204,54 @@ pub fn is_push_locked(root: &Path) -> bool {
 /// `true` when the repository redirects hooks away from `.git/hooks`.
 pub fn uses_custom_hooks_path(root: &Path) -> bool {
     custom_hooks_path(root).unwrap_or(false)
+}
+
+/// Path of the managed `pre-push` hook, when git would read one at all.
+pub fn pre_push_hook_path(root: &Path) -> Option<PathBuf> {
+    common_dir(root)
+        .ok()
+        .map(|dir| dir.join("hooks").join("pre-push"))
+}
+
+/// The guard `--command`/argv entry point: `true` when `args` (a real `git`
+/// argv, program name first) would push while the lock is on.
+pub fn guard_argv_reason(root: &Path, args: &[String]) -> Option<String> {
+    if !is_push_locked(root) {
+        return None;
+    }
+    if args
+        .iter()
+        .any(|arg| arg.contains(LEGACY_ENV) || arg.contains(TOKEN_ENV))
+    {
+        return Some(format!(
+            "{BLOCK_REASON} (token or legacy env tampering is blocked)"
+        ));
+    }
+    if token_allows(root) {
+        return None;
+    }
+    // The `git` shim passes the arguments it received, without the program
+    // name (it *is* `git`); a caller may also include a leading `git`.
+    let first = args.first()?;
+    let rest = if is_git_word(first) { &args[1..] } else { args };
+    let aliases = git_aliases(root);
+    if git_args_push(rest, &aliases) {
+        Some(BLOCK_REASON.to_string())
+    } else {
+        None
+    }
+}
+
+/// `true` when an existing `pre-push` hook is not a shell script tinydiff may
+/// edit (Python, Node, Ruby, ...), so Push Lock cannot add its layer there.
+pub fn has_unsupported_hook(root: &Path) -> bool {
+    let Some(hook) = pre_push_hook_path(root) else {
+        return false;
+    };
+    let Ok(text) = fs::read_to_string(hook) else {
+        return false;
+    };
+    !text.trim().is_empty() && !is_sh_hook(&text)
 }
 
 fn custom_hooks_path(root: &Path) -> Result<bool, PushLockError> {
@@ -236,13 +310,52 @@ fn strip_block(text: &str, start_marker: &str, end_marker: &str) -> String {
     format!("{}{}", &text[..start], &text[end..])
 }
 
-fn with_block(text: &str) -> String {
+/// Interpreter named by a `#!` line, with `env` indirection resolved.
+///
+/// `None` means the file has no shebang (POSIX shells read those as `sh`).
+fn shebang_program(first: &str) -> Option<String> {
+    let body = first.strip_prefix("#!")?;
+    let mut words = body.split_whitespace();
+    let mut name = Path::new(words.next()?)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())?;
+    if name == "env" {
+        // `#!/usr/bin/env -S bash -eu` and `#!/usr/bin/env FOO=1 node`.
+        let target = words.find(|word| !word.starts_with('-') && !word.contains('='))?;
+        name = Path::new(target)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())?;
+    }
+    Some(name)
+}
+
+fn is_sh_hook(text: &str) -> bool {
+    let Some(first) = text.lines().next() else {
+        return true;
+    };
+    match shebang_program(first) {
+        // No shebang: git runs it through `sh`, so appending shell is safe.
+        None => true,
+        Some(name) => matches!(name.as_str(), "sh" | "bash" | "dash" | "zsh" | "ksh"),
+    }
+}
+
+/// Insert (or refresh) the managed block.
+///
+/// Returns `None` when the existing hook runs under a non-shell interpreter:
+/// injecting shell code under a Python shebang would break every push, so the
+/// file is left byte-for-byte untouched and the caller reports
+/// [`HookStatus::UnsupportedHook`] instead.
+fn with_block(text: &str) -> Option<String> {
     // Refresh away every older managed block before inserting the current one.
     let cleaned = strip_block(
         &strip_block(text, OLD_FENCE_START, OLD_FENCE_END),
         FENCE_START,
         FENCE_END,
     );
+    if !cleaned.trim().is_empty() && !is_sh_hook(&cleaned) {
+        return None;
+    }
     let mut lines = cleaned.lines();
     let first = lines.next();
     if first.is_some_and(|line| line.starts_with("#!")) {
@@ -255,11 +368,11 @@ fn with_block(text: &str) -> String {
             cleaned.len()
         };
         let rest = &cleaned[rest_start..];
-        format!("{shebang}\n{HOOK_BLOCK}{rest}")
+        Some(format!("{shebang}\n{HOOK_BLOCK}{rest}"))
     } else if cleaned.trim().is_empty() {
-        format!("#!/bin/sh\n{HOOK_BLOCK}")
+        Some(format!("#!/bin/sh\n{HOOK_BLOCK}"))
     } else {
-        format!("#!/bin/sh\n{HOOK_BLOCK}{cleaned}")
+        Some(format!("#!/bin/sh\n{HOOK_BLOCK}{cleaned}"))
     }
 }
 
@@ -272,17 +385,29 @@ fn without_block(text: &str) -> String {
 }
 
 fn only_shebang(text: &str) -> bool {
-    text.lines()
+    let mut lines = text
+        .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
-        .all(|line| line == "#!/bin/sh" || line == "#!/usr/bin/env sh")
+        .peekable();
+    match lines.peek() {
+        None => true,
+        Some(first) if first.starts_with("#!") => {
+            let shell = is_sh_hook(first);
+            lines.next();
+            shell && lines.next().is_none()
+        }
+        Some(_) => false,
+    }
 }
 
-fn install_hook(root: &Path, git_dir: &Path, locked: bool) -> Result<HookStatus, PushLockError> {
+fn install_hook(root: &Path, common: &Path, locked: bool) -> Result<HookStatus, PushLockError> {
     if custom_hooks_path(root)? {
         return Ok(HookStatus::CustomHooksPathPreserved);
     }
-    let hooks_dir = git_dir.join("hooks");
+    // Hooks live in the common directory: git never reads a per-worktree
+    // `<git_dir>/hooks/pre-push` for a linked worktree.
+    let hooks_dir = common.join("hooks");
     fs::create_dir_all(&hooks_dir)?;
     let hook = hooks_dir.join("pre-push");
     if !locked {
@@ -302,7 +427,9 @@ fn install_hook(root: &Path, git_dir: &Path, locked: bool) -> Result<HookStatus,
         return Ok(HookStatus::Removed);
     }
     let existing = fs::read_to_string(&hook).unwrap_or_default();
-    let updated = with_block(&existing);
+    let Some(updated) = with_block(&existing) else {
+        return Ok(HookStatus::UnsupportedHook);
+    };
     if updated != existing {
         fs::write(&hook, updated)?;
         set_executable(&hook)?;
@@ -312,20 +439,20 @@ fn install_hook(root: &Path, git_dir: &Path, locked: bool) -> Result<HookStatus,
 
 /// Set (or clear) the lock marker and manage the `pre-push` hook.
 pub fn set_push_lock(root: &Path, locked: bool) -> Result<HookStatus, PushLockError> {
-    let git_dir = git_dir(root)?;
-    let marker = git_dir.join(LOCK_FILE);
+    let common = common_dir(root)?;
+    let marker = common.join(LOCK_FILE);
     if locked {
         if !marker.exists() {
             fs::write(&marker, b"1\n")?;
         }
     } else if marker.exists() {
         fs::remove_file(&marker)?;
-        let allow = git_dir.join(ALLOW_FILE);
+        let allow = common.join(ALLOW_FILE);
         if allow.exists() {
             let _ = fs::remove_file(&allow);
         }
     }
-    install_hook(root, &git_dir, locked)
+    install_hook(root, &common, locked)
 }
 
 /// Flip the lock state and return `(is_locked, hook_status)`.
@@ -346,6 +473,11 @@ pub fn uninstall(root: &Path) -> Result<HookStatus, PushLockError> {
 static TOKEN_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn nonce() -> String {
+    // `RandomState` is seeded from the OS per process, so a token is not
+    // predictable from the clock and pid on platforms without /dev/urandom
+    // (Windows in particular).
+    use std::collections::hash_map::RandomState;
+    use std::hash::BuildHasher;
     let mut hasher = DefaultHasher::new();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -362,11 +494,10 @@ fn nonce() -> String {
             bytes.hash(&mut hasher);
         }
     }
-    format!("{:016x}{:016x}", hasher.finish(), {
-        let mut second = DefaultHasher::new();
-        (nanos ^ 0x9e37_79b9_7f4a_7c15).hash(&mut second);
-        second.finish()
-    })
+    let salt = RandomState::new().build_hasher().finish();
+    let low = hasher.finish() ^ salt;
+    let high = salt.rotate_left(31) ^ (nanos as u64).rotate_left(7) ^ u64::from(std::process::id());
+    format!("{low:016x}{high:016x}")
 }
 
 fn now_secs() -> i64 {
@@ -720,17 +851,40 @@ fn alias_push(expansion: &str) -> bool {
     })
 }
 
+/// Parse `alias.<name>=<expansion>` from a `git -c` argument.
+fn inline_alias(spec: &str) -> Option<(String, String)> {
+    let (name, expansion) = spec.strip_prefix("alias.")?.split_once('=')?;
+    if name.is_empty() || expansion.is_empty() {
+        return None;
+    }
+    Some((name.to_string(), expansion.to_string()))
+}
+
 fn git_args_push(args: &[String], aliases: &[(String, String)]) -> bool {
+    // `git -c alias.p=push p` declares an alias for one invocation only.
+    let mut aliases = aliases.to_vec();
     let mut cursor = 0;
     while cursor < args.len() {
         let word = &args[cursor];
         match word.as_str() {
             // Global options that consume the following token.
-            "-C" | "-c" | "--git-dir" | "--work-tree" | "--exec-path" | "--namespace"
-            | "--config-env" | "--super-prefix" => cursor += 2,
+            "-c" => {
+                if let Some(pair) = args.get(cursor + 1).and_then(|spec| inline_alias(spec)) {
+                    aliases.push(pair);
+                }
+                cursor += 2;
+            }
+            "-C" | "--git-dir" | "--work-tree" | "--exec-path" | "--namespace" | "--config-env"
+            | "--super-prefix" => cursor += 2,
             "--no-pager" | "--no-optional-locks" | "--paginate" => cursor += 1,
             _ if word.starts_with('-') => cursor += 1,
+            // `send-pack`/`http-push` reach the same remote without running
+            // `pre-push`, so the managed hook would never see them.
+            "send-pack" | "http-push" => return true,
             "push" => return true,
+            // `x=push; git $x`: the expansion result is unknowable here, so a
+            // `$` in the subcommand position is blocked while the lock is on.
+            word if word.starts_with('$') => return true,
             "submodule" => {
                 if args.get(cursor + 1).is_some_and(|next| next == "foreach") {
                     let rest = &args[cursor + 2..];
@@ -742,7 +896,7 @@ fn git_args_push(args: &[String], aliases: &[(String, String)]) -> bool {
                         return true;
                     }
                     if let Some(git_index) = rest.iter().position(|word| is_git_word(word)) {
-                        if git_args_push(&rest[git_index + 1..], aliases) {
+                        if git_args_push(&rest[git_index + 1..], &aliases) {
                             return true;
                         }
                     }
@@ -768,6 +922,19 @@ fn segment_pushes(words: &[String], aliases: &[(String, String)]) -> bool {
     let Some(first) = words.first() else {
         return false;
     };
+    // `g=git; $g push` and `$(echo git) push`: the command word comes from an
+    // expansion, so a following push verb is treated as a push.
+    if (first.starts_with('$') || first.contains("$("))
+        && words[1..].iter().any(|word| {
+            let name = basename(word);
+            name.eq_ignore_ascii_case("push")
+                || name.eq_ignore_ascii_case("push.exe")
+                || name == "send-pack"
+                || name == "http-push"
+        })
+    {
+        return true;
+    }
     if is_git_word(first) {
         return git_args_push(&words[1..], aliases);
     }
@@ -838,6 +1005,10 @@ fn raw_push_scan(command: &str) -> bool {
 
 fn contains_push_full(command: &str, aliases: &[(String, String)]) -> bool {
     if raw_push_scan(command) {
+        return true;
+    }
+    // Command substitution can hide the program name (`$(echo git) push`).
+    if command.contains("$(") && command.to_ascii_lowercase().contains("push") {
         return true;
     }
     segments(command)
@@ -961,12 +1132,12 @@ mod tests {
     #[test]
     fn fences_are_idempotent_and_user_hooks_survive() {
         let original = "#!/bin/sh\necho user-hook\n";
-        let locked = with_block(original);
+        let locked = with_block(original).expect("shell hook");
         assert!(locked.contains(FENCE_START));
         assert!(locked.starts_with("#!/bin/sh\n"));
         assert!(locked.contains("echo user-hook"));
         assert!(!locked.contains(OLD_FENCE_START));
-        let refreshed = with_block(&locked);
+        let refreshed = with_block(&locked).expect("shell hook");
         assert_eq!(refreshed, locked);
         let unlocked = without_block(&locked);
         assert!(!unlocked.contains(FENCE_START));
@@ -976,9 +1147,52 @@ mod tests {
     #[test]
     fn legacy_fences_are_migrated_away() {
         let legacy = format!("#!/bin/sh\n{OLD_FENCE_START}\nexit 1\n{OLD_FENCE_END}\necho keep\n");
-        let locked = with_block(&legacy);
+        let locked = with_block(&legacy).expect("shell hook");
         assert!(!locked.contains(OLD_FENCE_START));
         assert!(locked.contains(FENCE_START));
         assert!(locked.contains("echo keep"));
+    }
+
+    #[test]
+    fn non_shell_hooks_are_never_edited() {
+        for original in [
+            "#!/usr/bin/env python3\nimport sys\nprint('pre-push')\n",
+            "#!/usr/bin/env node\nprocess.exit(0)\n",
+            "#!/usr/bin/env ruby\nputs 'hi'\n",
+        ] {
+            assert!(with_block(original).is_none(), "edited: {original}");
+            assert!(!is_sh_hook(original));
+        }
+        for shell in [
+            "#!/bin/sh\necho hi\n",
+            "#!/bin/bash -eu\necho hi\n",
+            "#!/bin/sh -eu\necho hi\n",
+            "#!/usr/bin/env bash\necho hi\n",
+            "#!/usr/bin/env -S sh -eu\necho hi\n",
+            "echo hi\n",
+        ] {
+            assert!(with_block(shell).is_some(), "rejected: {shell}");
+        }
+    }
+
+    #[test]
+    fn hook_block_survives_strict_shells() {
+        assert!(HOOK_BLOCK.contains("${TINYDIFF_ALLOW_PUSH:-}"));
+        assert!(HOOK_BLOCK.contains("${TINYDIFF_PUSH_TOKEN:-}"));
+        assert!(!HOOK_BLOCK.contains("${TINYDIFF_ALLOW_PUSH}"));
+        assert!(!HOOK_BLOCK.contains("${TINYDIFF_PUSH_TOKEN}"));
+        assert!(HOOK_BLOCK.contains("--git-common-dir"));
+    }
+
+    #[test]
+    fn inline_aliases_and_alternate_push_commands_are_blocked() {
+        assert!(contains_push_command("git -c alias.p=push p"));
+        assert!(contains_push_command("git -c alias.p='!git push' p"));
+        assert!(!contains_push_command("git -c push.default=current status"));
+        assert!(contains_push_command("git send-pack origin main"));
+        assert!(contains_push_command("git http-push origin main"));
+        assert!(contains_push_command("g=git; $g push"));
+        assert!(contains_push_command("x=push; git $x"));
+        assert!(contains_push_command("$(echo git) push"));
     }
 }

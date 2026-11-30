@@ -10,7 +10,6 @@ A slim, always-on terminal git diff rail that opens alongside CLI coding agents 
 
 [Why tinydiff](#why-tinydiff) · [Install](#install) · [Quick start](#quick-start) · [Features](#features) · [Themes](#themes) · [Keybindings](#keybindings) · [Agents & Terminals](#supported-agents-and-terminals) · [Under the hood](#under-the-hood)
 
-<!-- Drop recorded demo clip here once captured via `vhs assets/demo.tape` -->
 ![tinydiff side-by-side preview](assets/hero-preview.png)
 
 ---
@@ -33,7 +32,7 @@ I hit a few of these walls myself while using CLI coding agents, and kept seeing
 
 ## Install
 
-Install the binary, then jump straight to [Quick start](#quick-start) — there is nothing else to configure.
+Install the binary, then jump straight to [Quick start](#quick-start) — there is nothing else to configure. The installers only place the binary on `PATH`; pass `--setup` (`-Setup` on Windows) if you also want agent hooks wired up.
 
 **macOS / Linux**
 
@@ -47,10 +46,16 @@ curl -fsSL https://raw.githubusercontent.com/harsh020508/tinydiff/main/scripts/i
 irm https://raw.githubusercontent.com/harsh020508/tinydiff/main/scripts/install.ps1 | iex
 ```
 
-**Package managers** (`cargo` requires Rust `1.88+`)
+**Homebrew** (macOS and Linux)
 
 ```sh
 brew install harsh020508/tap/tinydiff
+```
+
+**From source** (`cargo` requires Rust `1.88+`)
+
+```sh
+cargo install --path .   # or: cargo install tinydiff, once the crate is published
 ```
 
 `@tinydiff/cli` and `tinydiff` on crates.io are not published in this release;
@@ -103,7 +108,7 @@ tinydiff run -- <cmd>
 
 ### Live diff rail & four review scopes
 
-The rail tracks the focused repository and agent automatically, redraws on debounced filesystem events, and keeps numbered tabs (`1`–`9`) for recent repositories. Press `Tab` or click the row-two pills to switch scopes:
+The rail tracks the focused repository and agent automatically, redraws on debounced filesystem events, and keeps numbered tabs (`1`–`4`) for recent repositories. Press `Tab` or click the row-two pills to switch scopes:
 
 - **Turn** — changes since the latest shadow turn checkpoint.
 - **Unreviewed** — unstaged worktree changes plus untracked files.
@@ -126,13 +131,13 @@ Press `m` to attach a note to any hunk across multiple files (`M` clears the que
 
 Click the `Push: Locked` / `Push: Open` pill in row two or press `L`. While locked, `tinydiff` enforces three layers:
 
-- **Managed Git hook:** Installs a fenced `pre-push` block in `.git/hooks/pre-push` and stores lock state inside the git directory (leaving `git status` clean).
+- **Managed Git hook:** Installs a fenced `pre-push` block in the repository's shared `.git/hooks/pre-push` — the same file for every linked worktree — and stores lock state in the common git directory (leaving `git status` clean).
 - **Hardened pre-tool guard:** Blocks agent pushes in Claude Code (`PreToolUse`), OpenCode (`tool.execute.before`), and Gemini/Qwen (`BeforeTool`), seeing through leading `VAR=val` assignments, `env`/`sudo`/`xargs` wrappers, `sh -c`/`eval`, quoted payloads, git aliases, and `git submodule foreach`.
-- **Session `PATH` shim:** Wraps `git` in a temporary directory for any agent launched through `tinydiff run`.
+- **Session `PATH` shim:** Wraps `git` in a temporary directory for any agent launched through `tinydiff run`, and forwards the real argv (quoted paths included) to the guard.
 
 Your own confirmed `P` push inside the rail still works: `tinydiff` mints a short-lived one-time nonce in `.git/tinydiff-push-allow` (`0600`), passes `TINYDIFF_PUSH_TOKEN` only to its own `git push` child process, and removes the file immediately on success, failure, or panic. The legacy `TINYDIFF_ALLOW_PUSH=1` value is rejected.
 
-> **Scope note:** Push Lock is a defense-in-depth guardrail against agent mistakes, not an OS sandbox. Custom `core.hooksPath` repos, `--no-verify` outside guarded shells, and third-party API CLIs such as `gh pr create` are documented limits in [SECURITY.md](SECURITY.md).
+> **Scope note:** Push Lock is a defense-in-depth guardrail against agent mistakes, not an OS sandbox. Custom `core.hooksPath` repos, repositories whose existing `pre-push` hook is not a shell script, `--no-verify` outside guarded shells, and third-party API CLIs such as `gh pr create` are documented limits in [SECURITY.md](SECURITY.md).
 
 ![Push Lock toggle states](assets/feature-push-lock.png)
 
@@ -185,7 +190,7 @@ Press `b` to open an inline numbered picker of local branches. Clean working tre
 | `↑` `↓` / `j` `k` | Move selection |
 | `←` / `→` | Pan unwrapped lines |
 | `Enter` | Fold or unfold selected file |
-| `1`–`9` | Switch repository tab |
+| `1`–`4` | Switch repository tab |
 | Mouse click | Select rows, scope pills, workflow pills, help |
 | `Esc` | Clear toast / reset pan / close prompt |
 | `a` / `A` | Stage hunk / stage all |
@@ -214,7 +219,7 @@ tinydiff uninstall [AGENT...]
 tinydiff doctor
 tinydiff theme [--explain] [--agent AGENT] [PATH]
 tinydiff open [PATH]
-tinydiff guard push --agent AGENT [--command CMD]
+tinydiff guard push --agent AGENT [--command CMD] [-- ARGS...]
 tinydiff undo [--list] [--restore ID]
 tinydiff signal --agent AGENT --event EVENT [--dry-run]
 ```
@@ -265,8 +270,8 @@ tinydiff signal --agent AGENT --event EVENT [--dry-run]
 - **100% local & offline:** Zero telemetry, zero external LLM calls; network traffic only happens when you confirm `P`.
 - **Pure Git CLI plumbing:** No `libgit2`, no `syntect`, no bundled syntax database.
 - **Non-blocking worker:** Git commands run off the UI thread with `GIT_TERMINAL_PROMPT=0` so missing credentials never freeze the rail.
-- **Lean single binary:** Stripped release binary measures **1,864,192 bytes (1.78 MiB)** (Rust `1.88+`).
-- **Verified cross-platform:** **242** Rust tests and **5** npm launcher tests pass across Ubuntu, macOS, Windows, and MSRV `1.88`.
+- **Lean single binary:** Release builds use `opt-level = "z"`, full LTO, one codegen unit, `strip` and `panic = "abort"`, so the shipped binary stays a single small file.
+- **Verified cross-platform:** Rust tests plus the npm launcher tests run on Ubuntu, macOS, Windows, and MSRV `1.88`.
 
 ## Diagnostics
 
