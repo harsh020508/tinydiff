@@ -318,7 +318,7 @@ fn unix_opens_a_new_window_per_terminal() {
     assert_eq!(tmux.args[1], "-c");
     assert_eq!(tmux.args[2], "/Users/lucky/My Project");
     let joint = tmux.args.last().expect("command");
-    assert!(joint.contains("run --here -- opencode"), "{joint}");
+    assert!(joint.contains("run --here -- 'opencode'"), "{joint}");
 
     let wez =
         launcher::agent_window_plan_with(TerminalKind::WezTerm, cwd, exe, "claude", &[], &|_| true)
