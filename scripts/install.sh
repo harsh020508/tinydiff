@@ -86,7 +86,9 @@ glibc_supports_gnu_build() {
       for (i = 1; i <= NF; i++) {
         if ($i ~ /^[0-9]+\.[0-9]+/) {
           split($i, v, ".")
-          exit (v[1] > 2 || (v[1] == 2 && v[2] >= 17)) ? 0 : 1
+          # The gnu asset is built on Ubuntu 22.04 (glibc 2.35), so anything
+          # older needs the static musl binary.
+          exit (v[1] > 2 || (v[1] == 2 && v[2] >= 35)) ? 0 : 1
         }
       }
       exit 1
