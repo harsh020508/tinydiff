@@ -860,10 +860,25 @@ fn inline_alias(spec: &str) -> Option<(String, String)> {
     Some((name.to_string(), expansion.to_string()))
 }
 
+/// Subcommands where a following `push` is not a push: `git stash push`
+/// stores work and never contacts a remote.
+const PUSH_MODIFIER_SUBCOMMANDS: &[&str] = &["stash"];
+
+/// A word that reaches a remote as a push on its own.
+fn is_push_verb(word: &str) -> bool {
+    matches!(
+        basename(word).to_ascii_lowercase().as_str(),
+        "push" | "push.exe" | "send-pack" | "http-push"
+    )
+}
+
 fn git_args_push(args: &[String], aliases: &[(String, String)]) -> bool {
     // `git -c alias.p=push p` declares an alias for one invocation only.
     let mut aliases = aliases.to_vec();
     let mut cursor = 0;
+    // A path-valued flag can swallow only the first word of a path containing
+    // a space, so the rest of the path lands where the subcommand should be.
+    let mut path_flag_seen = false;
     while cursor < args.len() {
         let word = &args[cursor];
         match word.as_str() {
@@ -875,7 +890,10 @@ fn git_args_push(args: &[String], aliases: &[(String, String)]) -> bool {
                 cursor += 2;
             }
             "-C" | "--git-dir" | "--work-tree" | "--exec-path" | "--namespace" | "--config-env"
-            | "--super-prefix" => cursor += 2,
+            | "--super-prefix" => {
+                path_flag_seen = true;
+                cursor += 2;
+            }
             "--no-pager" | "--no-optional-locks" | "--paginate" => cursor += 1,
             _ if word.starts_with('-') => cursor += 1,
             // `send-pack`/`http-push` reach the same remote without running
@@ -909,6 +927,16 @@ fn git_args_push(args: &[String], aliases: &[(String, String)]) -> bool {
                     if alias_push(expansion) {
                         return true;
                     }
+                }
+                // `git -C "/tmp/my repo" push` arrives as a flattened command
+                // string, so the path splits on its space and its tail sits
+                // where the subcommand belongs. A push verb immediately after
+                // that residue means the path was truncated.
+                if path_flag_seen
+                    && !PUSH_MODIFIER_SUBCOMMANDS.contains(&name)
+                    && args.get(cursor + 1).is_some_and(|next| is_push_verb(next))
+                {
+                    return true;
                 }
                 return false;
             }
@@ -988,8 +1016,14 @@ fn raw_push_scan(command: &str) -> bool {
                     rest = rest[value_end..].trim_start();
                 }
             }
+            // A backslash, backtick or closing paren ends the word too:
+            // `python -c "os.system(\"git push\")"` escapes its quotes, and
+            // `$(git push)` wraps the verb.
             let word_end = rest
-                .find(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | ';' | '|' | '&'))
+                .find(|ch: char| {
+                    ch.is_whitespace()
+                        || matches!(ch, '"' | '\'' | ';' | '|' | '&' | '\\' | '`' | ')')
+                })
                 .unwrap_or(rest.len());
             if &rest[..word_end] == "push" {
                 return true;
