@@ -210,8 +210,14 @@ fn guard_parser_blocks_wrappers_shells_and_aliases() {
         "FOO=1 git push",
         "python -c \"os.system('git push')\"",
         // A path with a space is flattened by `--command` payloads, leaving
-        // path residue where the subcommand belongs.
+        // path residue where the subcommand belongs — however many words the
+        // path has, and whether the flag carries its path as `-C <path>`,
+        // `-C<path>` or `--git-dir=<path>`.
         "git -C /tmp/td audit push",
+        "git -C my dir push",
+        "git -C my repo dir push",
+        "git -Cmy repo dir push",
+        "git --git-dir=my repo dir push",
         // Escaped quotes inside a `-c` payload used to end the scan early.
         "python -c \"os.system(\\\"git push\\\")\"",
         "$(git push)",
@@ -234,9 +240,12 @@ fn guard_parser_blocks_wrappers_shells_and_aliases() {
         "git status",
         "git pull",
         // Residue from a split path must not turn a harmless subcommand into
-        // a push, and `stash push` stays a stash.
+        // a push, `stash push` stays a stash, and a `push` argument after a
+        // real subcommand is never a verb.
         "git -C /tmp/td audit status",
+        "git -C /tmp/my repo dir status",
         "git -C /tmp/td audit stash push",
+        "git tag push",
         "git commit -m \"ready to push\"",
         "git log --grep=push",
     ] {
