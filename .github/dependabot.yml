@@ -24,3 +24,9 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+    ignore:
+      # This action is pinned to a toolchain, not to a release: its tags are
+      # Rust versions, so a version bump points at a tag that does not exist
+      # (1.120.0) and every job using it fails to resolve. The toolchain pins
+      # in the workflows are deliberately manual.
+      - dependency-name: "dtolnay/rust-toolchain"
