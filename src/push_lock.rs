@@ -860,16 +860,159 @@ fn inline_alias(spec: &str) -> Option<(String, String)> {
     Some((name.to_string(), expansion.to_string()))
 }
 
-/// Subcommands where a following `push` is not a push: `git stash push`
-/// stores work and never contacts a remote.
-const PUSH_MODIFIER_SUBCOMMANDS: &[&str] = &["stash"];
+/// Git's builtin subcommands.
+///
+/// A path with a space arrives split on that space, so the words after the
+/// first one sit exactly where the subcommand belongs. The first word from
+/// this list is where the real subcommand starts: everything before it is
+/// path residue, and a `push` after it is an argument (`git tag push`), not a
+/// verb.
+const GIT_SUBCOMMANDS: &[&str] = &[
+    "add",
+    "am",
+    "annotate",
+    "apply",
+    "archive",
+    "bisect",
+    "blame",
+    "branch",
+    "bugreport",
+    "bundle",
+    "cat-file",
+    "check-attr",
+    "check-ignore",
+    "check-mailmap",
+    "check-ref-format",
+    "checkout",
+    "cherry",
+    "cherry-pick",
+    "citool",
+    "clean",
+    "clone",
+    "column",
+    "commit",
+    "commit-graph",
+    "commit-tree",
+    "config",
+    "count-objects",
+    "credential",
+    "daemon",
+    "describe",
+    "diagnose",
+    "diff",
+    "diff-files",
+    "diff-index",
+    "diff-tree",
+    "difftool",
+    "fast-export",
+    "fast-import",
+    "fetch",
+    "filter-branch",
+    "fmt-merge-msg",
+    "for-each-ref",
+    "for-each-repo",
+    "format-patch",
+    "fsck",
+    "gc",
+    "get-tar-commit-id",
+    "grep",
+    "gui",
+    "hash-object",
+    "help",
+    "hook",
+    "http-backend",
+    "http-fetch",
+    "index-pack",
+    "init",
+    "instaweb",
+    "interpret-trailers",
+    "log",
+    "ls-files",
+    "ls-remote",
+    "ls-tree",
+    "maintenance",
+    "merge",
+    "merge-base",
+    "merge-file",
+    "merge-index",
+    "merge-one-file",
+    "merge-tree",
+    "mergetool",
+    "mktag",
+    "mktree",
+    "multi-pack-index",
+    "mv",
+    "name-rev",
+    "notes",
+    "pack-objects",
+    "pack-redundant",
+    "pack-refs",
+    "patch-id",
+    "prune",
+    "prune-packed",
+    "pull",
+    "range-diff",
+    "read-tree",
+    "rebase",
+    "receive-pack",
+    "reflog",
+    "remote",
+    "repack",
+    "replace",
+    "request-pull",
+    "rerere",
+    "reset",
+    "restore",
+    "rev-list",
+    "rev-parse",
+    "revert",
+    "rm",
+    "shortlog",
+    "show",
+    "show-branch",
+    "show-index",
+    "show-ref",
+    "sparse-checkout",
+    "stash",
+    "status",
+    "stripspace",
+    "submodule",
+    "switch",
+    "symbolic-ref",
+    "tag",
+    "unpack-file",
+    "unpack-objects",
+    "update-index",
+    "update-ref",
+    "update-server-info",
+    "upload-archive",
+    "upload-pack",
+    "var",
+    "verify-commit",
+    "verify-pack",
+    "verify-tag",
+    "version",
+    "whatchanged",
+    "worktree",
+    "write-tree",
+];
 
-/// A word that reaches a remote as a push on its own.
-fn is_push_verb(word: &str) -> bool {
-    matches!(
-        basename(word).to_ascii_lowercase().as_str(),
-        "push" | "push.exe" | "send-pack" | "http-push"
-    )
+/// Path-valued global flags that also take the path attached to the flag:
+/// `--git-dir=<path>`, `--work-tree=<path>` and `-C<path>`.
+fn path_flag_prefix(word: &str) -> bool {
+    if word.starts_with("-C") && word.len() > 2 {
+        return true;
+    }
+    [
+        "--git-dir=",
+        "--work-tree=",
+        "--exec-path=",
+        "--namespace=",
+        "--config-env=",
+        "--super-prefix=",
+    ]
+    .iter()
+    .any(|prefix| word.starts_with(prefix))
 }
 
 fn git_args_push(args: &[String], aliases: &[(String, String)]) -> bool {
@@ -893,6 +1036,12 @@ fn git_args_push(args: &[String], aliases: &[(String, String)]) -> bool {
             | "--super-prefix" => {
                 path_flag_seen = true;
                 cursor += 2;
+            }
+            // `git --git-dir=/tmp/my\ repo push` splits the same way as
+            // `-C` and used to skip the residue check entirely.
+            _ if path_flag_prefix(word) => {
+                path_flag_seen = true;
+                cursor += 1;
             }
             "--no-pager" | "--no-optional-locks" | "--paginate" => cursor += 1,
             _ if word.starts_with('-') => cursor += 1,
@@ -928,15 +1077,14 @@ fn git_args_push(args: &[String], aliases: &[(String, String)]) -> bool {
                         return true;
                     }
                 }
-                // `git -C "/tmp/my repo" push` arrives as a flattened command
-                // string, so the path splits on its space and its tail sits
-                // where the subcommand belongs. A push verb immediately after
-                // that residue means the path was truncated.
-                if path_flag_seen
-                    && !PUSH_MODIFIER_SUBCOMMANDS.contains(&name)
-                    && args.get(cursor + 1).is_some_and(|next| is_push_verb(next))
-                {
-                    return true;
+                // `git -C /tmp/my repo dir push` arrives as a flattened
+                // command string, so the path splits on its spaces and every
+                // word but the first sits where the subcommand belongs. Keep
+                // walking the residue until a real subcommand appears; a push
+                // verb standing there means the path was truncated.
+                if path_flag_seen && !GIT_SUBCOMMANDS.contains(&name) {
+                    cursor += 1;
+                    continue;
                 }
                 return false;
             }
