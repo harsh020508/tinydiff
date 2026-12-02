@@ -209,6 +209,12 @@ fn guard_parser_blocks_wrappers_shells_and_aliases() {
         "/usr/bin/git push",
         "FOO=1 git push",
         "python -c \"os.system('git push')\"",
+        // A path with a space is flattened by `--command` payloads, leaving
+        // path residue where the subcommand belongs.
+        "git -C /tmp/td audit push",
+        // Escaped quotes inside a `-c` payload used to end the scan early.
+        "python -c \"os.system(\\\"git push\\\")\"",
+        "$(git push)",
         "git p",
         "git submodule foreach git push",
     ] {
@@ -222,7 +228,18 @@ fn guard_parser_blocks_wrappers_shells_and_aliases() {
         assert_eq!(blocked.status.code(), Some(2), "should block: {command}");
     }
 
-    for command in ["git stash push", "git push-ish", "git status", "git pull"] {
+    for command in [
+        "git stash push",
+        "git push-ish",
+        "git status",
+        "git pull",
+        // Residue from a split path must not turn a harmless subcommand into
+        // a push, and `stash push` stays a stash.
+        "git -C /tmp/td audit status",
+        "git -C /tmp/td audit stash push",
+        "git commit -m \"ready to push\"",
+        "git log --grep=push",
+    ] {
         let payload = serde_json::json!({
             "tool_name": "Bash",
             "tool_input": { "command": command },
