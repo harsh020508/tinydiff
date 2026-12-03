@@ -13,6 +13,7 @@ use ratatui::Frame;
 
 use super::{clip, divider, inner_width, PAD_X};
 use crate::app::{App, PromptKind};
+use crate::git::Scope;
 use crate::theme::Theme;
 
 /// A hint segment: quiet `key` + muted `label`.
@@ -238,6 +239,7 @@ enum Pill {
 }
 
 fn candidate_texts(
+    scope: Scope,
     staged: usize,
     ahead: usize,
     notes: usize,
@@ -268,6 +270,13 @@ fn candidate_texts(
     }
     let hints: &'static [Hint] = if ticker { &TICKER_HINTS } else { &HINTS };
     for hint in hints {
+        if scope == Scope::Staged && hint.key == "a" {
+            continue;
+        }
+        if scope == Scope::Staged && hint.key == "x" {
+            out.push(("x unstage".to_string(), None));
+            continue;
+        }
         out.push((hint.text(), None));
     }
     out
@@ -310,7 +319,7 @@ pub fn workflow_line(width: usize, staged: usize, ahead: usize) -> String {
     let budget = width
         .saturating_sub((1 + PAD_X + PAD_X) as usize)
         .saturating_sub(help.chars().count());
-    let candidates = candidate_texts(staged, ahead, 0, false, false, false);
+    let candidates = candidate_texts(Scope::Unreviewed, staged, ahead, 0, false, false, false);
     let chosen = fit_candidates(budget, &candidates);
     let mut text = String::from(" ");
     for (index, (segment, _)) in chosen.iter().enumerate() {
@@ -336,6 +345,7 @@ fn workflow_spans(app: &mut App, width: usize, theme: &Theme, area: Rect) -> Vec
     app.staged_box = None;
     app.push_box = None;
     let candidates = candidate_texts(
+        app.scope,
         app.staged_count,
         app.ahead_count,
         app.review_queue.count(),

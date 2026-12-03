@@ -29,6 +29,15 @@ fn all_scope_lists_untracked_files_before_the_first_commit() {
     let last = repo.changes(Scope::LastCommit).expect("scan last commit");
     assert!(last.is_empty());
 
+    let staged_empty = repo.changes(Scope::Staged).expect("scan staged empty");
+    assert!(staged_empty.is_empty());
+
+    support::git_ok(&root, &["add", "fresh.txt"]);
+    let staged = repo.changes(Scope::Staged).expect("scan staged unborn");
+    assert_eq!(staged.len(), 1);
+    assert_eq!(staged[0].path, "fresh.txt");
+    assert_eq!(staged[0].status, FileStatus::Added);
+
     let turn = repo.changes(Scope::Turn).expect("scan turn");
     assert_eq!(turn.len(), 1);
     assert!(

@@ -13,9 +13,10 @@ use crate::app::{App, Counts};
 use crate::git::Scope;
 use crate::theme::Theme;
 
-const SCOPE_LABELS: [(Scope, &str, &str, &str, &str); 4] = [
+const SCOPE_LABELS: [(Scope, &str, &str, &str, &str); 5] = [
     (Scope::Turn, "Turn", "Turn", "T", "T"),
     (Scope::Unreviewed, "Unreviewed", "Unrev", "Unrev", "U"),
+    (Scope::Staged, "Staged", "Staged", "Stg", "S"),
     (Scope::All, "All", "All", "All", "A"),
     (Scope::LastCommit, "Commit", "Commit", "Cmt", "C"),
 ];
@@ -109,8 +110,9 @@ fn build_scope_spans(
         }
         let active = app.scope == *scope;
         if index > 0 {
-            spans.push(Span::styled(" · ", Style::default().fg(theme.text_muted)));
-            total += 3;
+            let sep = if tier >= 4 { "·" } else { " · " };
+            spans.push(Span::styled(sep, Style::default().fg(theme.text_muted)));
+            total += sep.chars().count();
         }
         let label = match tier {
             0 => *full,
@@ -160,18 +162,27 @@ fn lock_text(locked: bool, tier: usize) -> &'static str {
 /// width so the Push Lock state is never hidden.
 fn scope_line(app: &mut App, theme: &Theme, width: u16, area: Rect) -> Line<'static> {
     let inner = inner_width(width);
-    let scope_candidates = [(true, 0), (false, 0), (false, 1), (false, 2), (false, 3)];
+    let spaced_candidates = [(true, 0), (false, 0), (false, 1), (false, 2), (false, 3)];
+    let compact_candidates = [(false, 4)];
     let mut chosen = None;
     'search: for limit in (0..=SCOPE_LABELS.len()).rev() {
-        for lock_tier in 0..3 {
-            let lock = lock_text(app.push_locked, lock_tier);
-            let lock_width = lock.chars().count();
-            for &(padded, tier) in &scope_candidates {
-                let built = build_scope_spans(app, theme, padded, tier, limit);
-                let separator = usize::from(!built.2.is_empty()) * 3;
-                if built.1 + separator + lock_width <= inner {
-                    chosen = Some((built, lock, lock_width, separator));
-                    break 'search;
+        // First keep readable spaced scope labels while degrading the lock pill
+        // down to `Open`/`Locked`; only then tighten to `T·U·S·A·C` or `● L`.
+        for (lock_tiers, candidates) in [
+            (&[0usize, 1][..], &spaced_candidates[..]),
+            (&[0usize, 1, 2][..], &compact_candidates[..]),
+            (&[2usize][..], &spaced_candidates[..]),
+        ] {
+            for &lock_tier in lock_tiers {
+                let lock = lock_text(app.push_locked, lock_tier);
+                let lock_width = lock.chars().count();
+                for &(padded, tier) in candidates {
+                    let built = build_scope_spans(app, theme, padded, tier, limit);
+                    let separator = usize::from(!built.2.is_empty()) * 3;
+                    if built.1 + separator + lock_width <= inner {
+                        chosen = Some((built, lock, lock_width, separator));
+                        break 'search;
+                    }
                 }
             }
         }

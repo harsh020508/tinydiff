@@ -1003,7 +1003,7 @@ impl App {
             KeyCode::Char('P') => jobs.extend(self.open_push_prompt()),
             KeyCode::Char('b') => self.start_branch_picker(jobs),
             KeyCode::Char('L') => self.toggle_push_lock(),
-            KeyCode::Char('x') => self.start_revert(),
+            KeyCode::Char('x') => self.start_revert(jobs),
             KeyCode::Char('s') => self.save_turn_checkpoint(jobs),
             KeyCode::Char('u') => self.on_undo_key(jobs),
             KeyCode::Char('c') => self.copy_selection(None),
@@ -1084,6 +1084,10 @@ impl App {
             self.toast("no hunk selected", true);
             return;
         };
+        if self.scope == Scope::Staged {
+            self.toast("already staged — press x to unstage", false);
+            return;
+        }
         if self.scope == Scope::LastCommit {
             self.toast("accept applies to unreviewed changes only", true);
             return;
@@ -1260,11 +1264,25 @@ impl App {
         }
     }
 
-    fn start_revert(&mut self) {
+    fn start_revert(&mut self, jobs: &mut Vec<Job>) {
         let Some((file, hunk)) = self.hunk_at_selection() else {
             self.toast("no hunk selected", true);
             return;
         };
+        if self.scope == Scope::Staged {
+            let Some(change) = self.files.get(file) else {
+                return;
+            };
+            jobs.push(Job {
+                root: self.root.clone(),
+                scope: self.scope,
+                action: JobAction::Unstage {
+                    change: Box::new(change.clone()),
+                    hunk,
+                },
+            });
+            return;
+        }
         self.prompt = Some(Prompt {
             kind: PromptKind::ConfirmRevert { file, hunk },
             input: String::new(),

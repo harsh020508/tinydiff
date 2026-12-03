@@ -64,6 +64,12 @@ fn empty_state(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
             "No turn checkpoint yet".to_string(),
             "Send a prompt in your agent or press s to snapshot".to_string(),
         ]
+    } else if app.scope == Scope::Staged {
+        vec![
+            "Nothing staged".to_string(),
+            "Press a on a hunk in Unreviewed to stage it".to_string(),
+            "Press ? for keys · Tab to switch scope".to_string(),
+        ]
     } else {
         vec![
             "Clean working tree".to_string(),
