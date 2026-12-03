@@ -30,7 +30,7 @@ for arg in "$@"; do
     --setup) RUN_SETUP=1 ;;
     --no-setup) RUN_SETUP=0 ;;
     -h | --help)
-      printf 'usage: install.sh [--setup]\n  --setup  also run `tinydiff setup` to wire agent hooks\n'
+      printf "usage: install.sh [--setup]\n  --setup  also run 'tinydiff setup' to wire agent hooks\n"
       exit 0
       ;;
     *)
@@ -150,9 +150,10 @@ install -m 0755 "$tmp/tinydiff" "$INSTALL_DIR/tinydiff" 2>/dev/null ||
 
 # Pick one rc file for this shell and add the install dir to PATH once.
 case "${TINYDIFF_SHELL:-${SHELL:-}}" in
-  *zsh | zsh) shell_rc="$HOME/.zshrc"; reload="source ~/.zshrc" ;;
-  *bash | bash) shell_rc="$HOME/.bashrc"; reload="source ~/.bashrc" ;;
-  *fish | fish)
+  # `*zsh` already matches `zsh`, so an exact-name arm is redundant here.
+  *zsh) shell_rc="$HOME/.zshrc"; reload="source ~/.zshrc" ;;
+  *bash) shell_rc="$HOME/.bashrc"; reload="source ~/.bashrc" ;;
+  *fish)
     shell_rc="$HOME/.config/fish/config.fish"
     reload="source ~/.config/fish/config.fish"
     ;;

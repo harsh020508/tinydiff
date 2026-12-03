@@ -28,6 +28,9 @@ All notable changes to `tinydiff` will be documented in this file.
   recommend unpublished registries in their error text.
 - The Linux gnu release build targets an older glibc, and `install.sh` falls
   back to the static musl binary on systems with an old C library.
+- `tinydiff --here` without an agent now splits the rail into the current
+  terminal, instead of failing as an unknown clap flag while the in-app help
+  lists `--here` as a CLI surface.
 
 ### Changed
 
@@ -39,6 +42,8 @@ All notable changes to `tinydiff` will be documented in this file.
   workflow, runs tests on the MSRV job, and adds Dependabot. The release
   workflow scopes `contents: write` to the release job and records skipped
   registry publishes in the job summary.
+- CI gains a `lint` job that runs `cargo audit`, `actionlint` and `shellcheck`
+  on the workflows and installer scripts.
 
 ## [0.1.0] - 2026-11-29
 
