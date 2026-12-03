@@ -73,34 +73,45 @@ jobs:
         include:
           # Built on 22.04 so the gnu binary links against an older glibc and
           # starts on Ubuntu 22.04, Debian 12 and RHEL/Alma 9.
+          # `smoke` is `native` when the runner can execute the artifact
+          # directly, and `probe` when it can only try (a cross-arch build
+          # with no emulator). A probe that refuses to execute is a warning;
+          # a binary that runs but misbehaves always fails the build.
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             archive: tar.gz
             tool: cargo
+            smoke: native
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
             archive: tar.gz
             tool: cross
+            smoke: native
           - os: ubuntu-latest
             target: aarch64-unknown-linux-gnu
             archive: tar.gz
             tool: cross
+            smoke: native
           - os: macos-latest
             target: x86_64-apple-darwin
             archive: tar.gz
             tool: cargo
+            smoke: probe
           - os: macos-latest
             target: aarch64-apple-darwin
             archive: tar.gz
             tool: cargo
+            smoke: native
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             archive: zip
             tool: cargo
+            smoke: native
           - os: windows-latest
             target: aarch64-pc-windows-msvc
             archive: zip
             tool: cargo
+            smoke: probe
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -145,6 +156,22 @@ jobs:
           powershell.exe -NoProfile -Command "Compress-Archive -Path 'target/$target/release/tinydiff.exe' -DestinationPath 'dist/tinydiff-$target.zip' -Force"
           cd dist
           sha256sum "tinydiff-$target.zip" > "tinydiff-$target.zip.sha256"
+
+      # D7: execute the packaged artifact before it can be published. This is
+      # the only step that proves the archive contents are a working binary
+      # rather than a correctly named file.
+      - name: Smoke test the packaged artifact
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          target="${{ matrix.target }}"
+          case "${{ matrix.archive }}" in
+            tar.gz) archive="dist/tinydiff-$target.tar.gz" ;;
+            zip) archive="dist/tinydiff-$target.zip" ;;
+          esac
+          sh scripts/smoke-release.sh "$archive" "$target" "$VERSION" "${{ matrix.smoke }}"
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:

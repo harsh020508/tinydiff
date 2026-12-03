@@ -4,6 +4,8 @@ node_modules/
 # Native binaries are staged by the release workflow, never committed.
 npm/platforms/*/bin/tinydiff
 npm/platforms/*/bin/tinydiff.exe
+# Release archives and checksums built locally or in CI.
+/dist/
 
 # OS / editor scratch
 .DS_Store
