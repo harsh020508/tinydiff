@@ -784,6 +784,10 @@ fn run_rail(cli: Cli) -> ExitCode {
     // A manual launch always overrides a previous `q` dismissal.
     let _ = session::clear_dismissal(&session);
 
+    // A SIGTERM/SIGHUP only stores a flag the event loop checks, so a kill
+    // (or a closed terminal) still leaves focus reporting and mouse capture
+    // disabled through the normal restore path.
+    install_terminate_handlers();
     let mut terminal = match ratatui::try_init() {
         Ok(terminal) => terminal,
         Err(error) => {
@@ -818,8 +822,7 @@ fn run_rail(cli: Cli) -> ExitCode {
     let _ = session::register_rail(&session, &root.to_string_lossy());
     let result = event::run(&mut app, &mut terminal);
 
-    let _ = execute!(std::io::stdout(), DisableFocusChange, DisableMouseCapture);
-    ratatui::restore();
+    restore_terminal();
 
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -831,14 +834,79 @@ fn run_rail(cli: Cli) -> ExitCode {
 }
 
 /// Restore the terminal before any panic message is printed, so a crash never
-/// leaves raw mode or mouse tracking enabled.
+/// leaves raw mode, focus reporting or mouse tracking enabled.
 fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = execute!(std::io::stdout(), DisableMouseCapture);
-        ratatui::restore();
+        restore_terminal();
         previous(info);
     }));
+}
+
+/// Leave raw mode, focus reporting and mouse capture behind.
+///
+/// The normal exit path, the panic hook and the signal path all call this one
+/// function, so no exit can leave the pane emitting mouse or focus events.
+fn restore_terminal() {
+    let _ = execute!(std::io::stdout(), DisableFocusChange, DisableMouseCapture);
+    ratatui::restore();
+}
+
+/// A SIGTERM/SIGHUP (a `kill`, a closed terminal) only stores a flag that the
+/// event loop checks at its next tick, so teardown still runs on the normal
+/// path instead of inside the handler.
+#[cfg(unix)]
+fn install_terminate_handlers() {
+    // Safety: the handler only stores an atomic flag, which is
+    // async-signal-safe.
+    unsafe {
+        libc::signal(
+            libc::SIGTERM,
+            on_terminate as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGHUP,
+            on_terminate as *const () as libc::sighandler_t,
+        );
+    }
+}
+
+#[cfg(unix)]
+extern "C" fn on_terminate(_signal: libc::c_int) {
+    tinydiff::event::request_terminate();
+}
+
+/// Windows has no SIGTERM/SIGHUP: there `q`/`Ctrl+C` and the panic hook are
+/// the only paths that stop the rail.
+#[cfg(not(unix))]
+fn install_terminate_handlers() {}
+
+#[cfg(all(test, unix))]
+mod terminate_tests {
+    use super::install_terminate_handlers;
+
+    #[test]
+    fn sigterm_sets_the_flag_the_loop_checks() {
+        assert!(!terminate_requested());
+        install_terminate_handlers();
+        // Safety: the installed handler only stores an atomic flag.
+        unsafe {
+            libc::raise(libc::SIGTERM);
+        }
+        let mut waited = 0u32;
+        while !terminate_requested() && waited < 200 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            waited += 1;
+        }
+        assert!(
+            terminate_requested(),
+            "SIGTERM must stop the rail, not leave the terminal dirty"
+        );
+    }
+
+    fn terminate_requested() -> bool {
+        tinydiff::event::terminate_requested()
+    }
 }
 
 #[cfg(test)]
