@@ -42,8 +42,9 @@ All notable changes to `tinydiff` will be documented in this file.
   workflow, runs tests on the MSRV job, and adds Dependabot. The release
   workflow scopes `contents: write` to the release job and records skipped
   registry publishes in the job summary.
-- CI gains a `lint` job that runs `cargo audit`, `actionlint` and `shellcheck`
-  on the workflows and installer scripts.
+- CI gains a `lint` job that runs `cargo audit`, `cargo deny check` against a
+  reviewed `deny.toml`, `actionlint` and `shellcheck` on the workflows and
+  installer scripts.
 
 ## [0.1.0] - 2026-11-29
 

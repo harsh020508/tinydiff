@@ -46,18 +46,20 @@ jobs:
         run: cargo package --locked
 
   lint:
-    name: lint (audit, actionlint, shellcheck)
+    name: lint (audit, deny, actionlint, shellcheck)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Install cargo-audit and shellcheck
+      - name: Install cargo-audit, cargo-deny and shellcheck
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-audit,shellcheck
+          tool: cargo-audit,cargo-deny,shellcheck
       - name: Audit dependencies
         run: cargo audit
+      - name: Check the dependency policy
+        run: cargo deny check
       - name: Lint workflows
         uses: raven-actions/actionlint@v2
       - name: Lint shell scripts
