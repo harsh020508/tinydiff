@@ -4,6 +4,8 @@ All notable changes to `tinydiff` will be documented in this file.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-03
+
 ### Fixed
 
 - `tinydiff doctor` reports adapters Push Lock only reaches through the

@@ -1,10 +1,16 @@
 {
   "name": "@tinydiff/darwin-x64",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "tinydiff prebuilt binary for macOS Intel",
-  "os": ["darwin"],
-  "cpu": ["x64"],
-  "files": ["bin/tinydiff"],
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "bin/tinydiff"
+  ],
   "preferUnplugged": true,
   "license": "MIT",
   "repository": {
