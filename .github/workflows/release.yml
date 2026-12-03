@@ -227,6 +227,16 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # D6: ship both installers as release assets so a version-pinned URL
+      # (`.../releases/download/vX.Y.Z/install.sh`) matches the binary it
+      # installs. The scripts stay byte-for-byte the reviewed ones in `scripts/`.
+      - name: Stage the installers as release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp scripts/install.sh scripts/install.ps1 dist/
+          ls -l dist/install.sh dist/install.ps1
+
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           body_path: RELEASE_NOTES.md
