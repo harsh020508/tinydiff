@@ -78,6 +78,21 @@ try {
         throw "checksum mismatch for $archive"
     }
 
+    # The checksum file comes from the same release as the archive, so it only
+    # proves the download survived intact. When `gh` is installed, also verify
+    # the GitHub build-provenance attestation, which ties the bytes to this
+    # repository's release workflow. Without `gh` the checksum is the baseline.
+    if (Get-Command gh -ErrorAction SilentlyContinue) {
+        Write-Info "verifying the build provenance attestation"
+        & gh attestation verify $zipPath --repo $Repo 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "the attestation for $archive did not verify; refusing to install (re-run with a newer gh, or install by hand from https://github.com/$Repo/releases)"
+        }
+    }
+    else {
+        Write-Info "gh is not installed; skipping attestation verification (checksum verified)"
+    }
+
     Expand-Archive -Path $zipPath -DestinationPath $tmp -Force
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     $exe = Join-Path $InstallDir "tinydiff.exe"

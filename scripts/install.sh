@@ -140,6 +140,19 @@ fi
 [ -n "$expected" ] || die "empty checksum file"
 [ "$expected" = "$actual" ] || die "checksum mismatch for $archive"
 
+# The checksum file comes from the same release as the archive, so it only
+# proves the download survived intact. When `gh` is installed, also verify the
+# GitHub build-provenance attestation: that ties the bytes to this repository's
+# release workflow. Without `gh` the checksum stays the baseline.
+if command -v gh >/dev/null 2>&1; then
+  info "verifying the build provenance attestation"
+  if ! gh attestation verify "$tmp/$archive" --repo "$REPO" >/dev/null 2>&1; then
+    die "the attestation for $archive did not verify; refusing to install (re-run with a newer gh, or install by hand from https://github.com/$REPO/releases)"
+  fi
+else
+  info "gh is not installed; skipping attestation verification (checksum verified)"
+fi
+
 tar -xzf "$tmp/$archive" -C "$tmp"
 mkdir -p "$INSTALL_DIR"
 install -m 0755 "$tmp/tinydiff" "$INSTALL_DIR/tinydiff" 2>/dev/null ||

@@ -67,6 +67,12 @@ jobs:
     name: build (${{ matrix.target }})
     needs: verify
     runs-on: ${{ matrix.os }}
+    # D5: the attestation is minted against the archive in this job, using the
+    # run's OIDC identity. Nothing else in the build job writes anything.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
@@ -173,6 +179,14 @@ jobs:
           esac
           sh scripts/smoke-release.sh "$archive" "$target" "$VERSION" "${{ matrix.smoke }}"
 
+      # D5: SLSA-style build provenance for the archive, shipped as a
+      # `*.sigstore.json` bundle next to the checksum. Verify with
+      #   gh attestation verify tinydiff-<target>.<ext> --repo harsh020508/tinydiff
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/tinydiff-${{ matrix.target }}.*
+
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: tinydiff-${{ matrix.target }}
@@ -260,6 +274,11 @@ jobs:
     # turning the release run red.
     env:
       NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+    # D5: npm provenance is minted from the run's OIDC identity, so only this
+    # job gets `id-token: write`. No other job can request a token.
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -329,12 +348,12 @@ jobs:
         run: |
           set -euo pipefail
           for dir in npm/platforms/*; do
-            npm publish "./$dir" --access public
+            npm publish "./$dir" --access public --provenance
           done
 
       - name: Publish tinydiff
         if: steps.auth.outputs.ok == 'true'
-        run: npm publish ./npm/tinydiff --access public
+        run: npm publish ./npm/tinydiff --access public --provenance
 
   npm-package:
     name: Package npm (dry run)
