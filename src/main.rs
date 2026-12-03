@@ -470,6 +470,7 @@ fn run_command(command: Command) -> ExitCode {
             for check in &report.checks {
                 let tag = match check.status {
                     CheckStatus::Ok => "ok  ",
+                    CheckStatus::Partial => "part",
                     CheckStatus::Warn => "warn",
                     CheckStatus::Fail => "fail",
                 };

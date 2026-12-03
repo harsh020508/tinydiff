@@ -6,6 +6,10 @@ All notable changes to `tinydiff` will be documented in this file.
 
 ### Fixed
 
+- `tinydiff doctor` reports adapters Push Lock only reaches through the
+  `pre-push` hook and the `tinydiff run` shim as `part` instead of `ok`, and
+  the session directory is created `0700`, refusing a pre-existing one owned by
+  another user on the shared temp-dir fallback (B7).
 - Non-UTF-8 files are refused by hunk revert/stage with a clear "not valid
   UTF-8" message instead of the misleading "file changed" toast, and a
   rejected `git apply` is reported as a patch failure rather than a race
