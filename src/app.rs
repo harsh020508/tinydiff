@@ -151,6 +151,8 @@ pub struct Options {
     pub theme: Option<String>,
     /// Explicit `--agent <id>`: the rail paints that agent's theme on frame 1.
     pub agent: Option<String>,
+    /// Extra glob patterns for unignored secret paths (from `config.toml`).
+    pub extra_env_patterns: Vec<String>,
 }
 
 impl Default for Options {
@@ -162,6 +164,7 @@ impl Default for Options {
             follow: false,
             theme: None,
             agent: None,
+            extra_env_patterns: Vec::new(),
         }
     }
 }
@@ -249,6 +252,7 @@ pub struct App {
     pub current_branch: Option<String>,
     pub unignored_env_paths: Vec<String>,
     pub staged_unignored_env_paths: Vec<String>,
+    pub extra_env_patterns: Vec<String>,
     pub turn_rollback_stack: Vec<crate::checkpoint::Checkpoint>,
     pub review_queue: crate::review::ReviewQueue,
     pub reviewed: crate::reviewed::ReviewedStore,
@@ -372,6 +376,7 @@ impl App {
             current_branch: None,
             unignored_env_paths: Vec::new(),
             staged_unignored_env_paths: Vec::new(),
+            extra_env_patterns: options.extra_env_patterns,
             turn_rollback_stack: Vec::new(),
             review_queue: crate::review::ReviewQueue::new(),
             reviewed,

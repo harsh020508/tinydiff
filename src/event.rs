@@ -123,7 +123,7 @@ pub struct JobOutput {
 pub fn run(app: &mut App, terminal: &mut DefaultTerminal) -> io::Result<()> {
     let (events, receiver) = mpsc::channel::<Event>();
     spawn_input(events.clone());
-    let jobs = spawn_worker(events.clone());
+    let jobs = spawn_worker(events.clone(), app.extra_env_patterns.clone());
     // A rail launched by the second of two quick hooks should open the repo
     // that is focused now, not the one whose split happened first.
     if app.follow {
@@ -224,13 +224,13 @@ fn spawn_input(events: Sender<Event>) {
     });
 }
 
-fn spawn_worker(events: Sender<Event>) -> Sender<Job> {
+fn spawn_worker(events: Sender<Event>, extra_env_patterns: Vec<String>) -> Sender<Job> {
     let (jobs, queue) = mpsc::channel::<Job>();
-    thread::spawn(move || worker_loop(&queue, &events));
+    thread::spawn(move || worker_loop(&queue, &events, &extra_env_patterns));
     jobs
 }
 
-fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>) {
+fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>, extra_env_patterns: &[String]) {
     let mut cached: Option<(PathBuf, Repo)> = None;
     let mut undo = UndoStack::new();
 
@@ -381,9 +381,11 @@ fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>) {
         }
         let branches = repository.list_local_branches().unwrap_or_default();
         let current_branch = repository.current_branch().ok().flatten();
-        let unignored_env_paths = repository.find_unignored_env_paths().unwrap_or_default();
+        let unignored_env_paths = repository
+            .find_unignored_env_paths_with(extra_env_patterns)
+            .unwrap_or_default();
         let staged_unignored_env_paths = repository
-            .find_staged_unignored_env_paths()
+            .find_staged_unignored_env_paths_with(extra_env_patterns)
             .unwrap_or_default();
         let output = JobOutput {
             root: job.root,

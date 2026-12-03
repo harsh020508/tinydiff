@@ -289,10 +289,15 @@ fn friendly_stderr(stderr: &str) -> String {
     first_error_line(stderr)
 }
 
-fn is_sensitive_env_path(path: &str) -> bool {
+fn is_sensitive_env_path(path: &str, extra_patterns: &[String]) -> bool {
     let Some(name) = Path::new(path).file_name().and_then(|n| n.to_str()) else {
         return false;
     };
+    if extra_patterns.iter().any(|pattern| {
+        crate::config::glob_match(pattern, path) || crate::config::glob_match(pattern, name)
+    }) {
+        return true;
+    }
     if name != ".env" && !name.starts_with(".env.") {
         return false;
     }
@@ -628,13 +633,21 @@ impl Repo {
 
     /// Working-tree `.env`-style paths that are NOT ignored by Git (excluding templates).
     pub fn find_unignored_env_paths(&self) -> Result<Vec<String>, GitError> {
+        self.find_unignored_env_paths_with(&[])
+    }
+
+    /// Working-tree sensitive paths matching `.env*` or `extra_patterns`, not ignored by Git.
+    pub fn find_unignored_env_paths_with(
+        &self,
+        extra_patterns: &[String],
+    ) -> Result<Vec<String>, GitError> {
         let tracked = self.git(&["diff", "--name-only", "-z"])?;
         let untracked = self.git(&["ls-files", "--others", "--exclude-standard", "-z"])?;
         let mut candidates: Vec<String> = tracked
             .split('\0')
             .chain(untracked.split('\0'))
             .map(str::trim)
-            .filter(|path| !path.is_empty() && is_sensitive_env_path(path))
+            .filter(|path| !path.is_empty() && is_sensitive_env_path(path, extra_patterns))
             .map(ToString::to_string)
             .collect();
         self.filter_unignored_paths(&mut candidates)?;
@@ -643,11 +656,19 @@ impl Repo {
 
     /// Staged `.env`-style paths in the index that are NOT ignored by Git.
     pub fn find_staged_unignored_env_paths(&self) -> Result<Vec<String>, GitError> {
+        self.find_staged_unignored_env_paths_with(&[])
+    }
+
+    /// Staged sensitive paths matching `.env*` or `extra_patterns`, not ignored by Git.
+    pub fn find_staged_unignored_env_paths_with(
+        &self,
+        extra_patterns: &[String],
+    ) -> Result<Vec<String>, GitError> {
         let staged = self.git(&["diff", "--cached", "--name-only", "-z"])?;
         let mut candidates: Vec<String> = staged
             .split('\0')
             .map(str::trim)
-            .filter(|path| !path.is_empty() && is_sensitive_env_path(path))
+            .filter(|path| !path.is_empty() && is_sensitive_env_path(path, extra_patterns))
             .map(ToString::to_string)
             .collect();
         self.filter_unignored_paths(&mut candidates)?;

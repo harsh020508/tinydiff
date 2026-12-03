@@ -28,6 +28,7 @@ pub mod agents;
 pub mod app;
 pub mod checkpoint;
 pub mod clipboard;
+pub mod config;
 pub mod event;
 pub mod git;
 pub mod gitcmd;

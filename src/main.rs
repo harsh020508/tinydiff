@@ -31,7 +31,7 @@ use tinydiff::signal::{self, SignalRequest};
         tinydiff codex\n  \
         tinydiff gemini\n\n  \
         tinydiff --here claude   split inside this terminal instead\n\n\
-        Commands: setup, open, run, doctor, theme, guard, undo, signal, uninstall"
+        Commands: setup, open, run, doctor, theme, config, guard, undo, signal, uninstall"
 )]
 struct Cli {
     /// Repository path (defaults to the current directory)
@@ -155,6 +155,15 @@ enum Command {
         /// Restore one journal entry by id
         #[arg(long, value_name = "ID")]
         restore: Option<String>,
+    },
+    /// Inspect optional configuration (`~/.config/tinydiff/config.toml`)
+    Config {
+        /// Print the resolved configuration as TOML
+        #[arg(long)]
+        print: bool,
+        /// Resolve per-agent overrides for this agent id
+        #[arg(long, value_name = "AGENT")]
+        agent: Option<String>,
     },
     /// Hook entry point (stdout is protocol-sensitive)
     Signal {
@@ -588,6 +597,25 @@ fn run_command(command: Command) -> ExitCode {
         }
         Command::Open { path } => run_open(path),
         Command::Run { command, .. } => run_wrapped_agent(&command, &env),
+        Command::Config { print, agent } => match tinydiff::config::Config::load(&env) {
+            Ok((cfg, source)) => {
+                if print {
+                    print!("{}", cfg.render_toml(agent.as_deref(), source.as_deref()));
+                } else {
+                    match source {
+                        Some(path) => println!("tinydiff: config file at {}", path.display()),
+                        None => println!(
+                            "tinydiff: no config file (using defaults; pass --print to inspect)"
+                        ),
+                    }
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("tinydiff: {error}");
+                ExitCode::FAILURE
+            }
+        },
     }
 }
 
@@ -835,19 +863,35 @@ fn run_rail(cli: Cli) -> ExitCode {
         SetTitle("tinydiff")
     );
 
+    let env = EnvSnapshot::from_process();
+    let (cfg, source) = tinydiff::config::Config::load_or_default(&env);
+    let paired_agent = cli
+        .agent
+        .clone()
+        .or_else(|| std::env::var("TINYDIFF_AGENT").ok())
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            session::read_focus(&session)
+                .filter(|focus| root.as_path() == std::path::Path::new(&focus.repo_root))
+                .map(|focus| focus.agent)
+                .filter(|value| agents::resolve_alias(value).is_some())
+        });
+    let resolved_cfg = cfg.resolve(paired_agent.as_deref(), source);
+
     let mut app = App::new(
         root.clone(),
         Options {
             scope: if cli.all {
                 Scope::All
             } else {
-                Scope::Unreviewed
+                resolved_cfg.scope
             },
-            width: cli.width,
+            width: cli.width.or(resolved_cfg.width),
             session: Some(session.clone()),
             follow: cli.follow,
-            theme: cli.theme,
+            theme: cli.theme.or(resolved_cfg.theme),
             agent: cli.agent,
+            extra_env_patterns: resolved_cfg.extra_env_patterns,
         },
     );
     let _ = session::register_rail(&session, &root.to_string_lossy());
