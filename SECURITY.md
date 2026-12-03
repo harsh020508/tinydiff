@@ -27,6 +27,12 @@ The project is pre-1.0; security fixes ship in the newest release only.
   adapter's expected stdout protocol.
 - JSON config edits create a `.tinydiff.bak` backup before modifying existing
   files and refuse to strip JSONC comments silently.
+- `tinydiff setup --dry-run` writes nothing and prints the real diff: the
+  preview runs the installer against a sandboxed copy of the config. Uninstall
+  removes only the managed entries and restores a file byte-for-byte when
+  nothing else changed; a config you edit after installing is never overwritten
+  from the backup. Both properties are covered by
+  `tests/setup_roundtrip_tests.rs` for every adapter.
 - Reverts are journaled under `.git/tinydiff/undo/` with mode `0600` on Unix.
 - Push Lock's one-time allow file is mode `0600`, expires after 30 seconds and
   is removed by a drop guard on success, failure and panic.

@@ -701,6 +701,9 @@ pub fn uninstall_wrapped_hooks(
     }
     let changed = root != before;
     if changed {
+        if restore_original_if_unchanged(path, &root, &[])? {
+            return Ok(true);
+        }
         write_json(path, &root)?;
     }
     Ok(changed)
@@ -753,6 +756,9 @@ pub fn uninstall_flat_hooks(path: &Path, agent: &str, events: &[&str]) -> Result
     if !path.exists() {
         return Ok(false);
     }
+    // Restore the exact pre-install bytes when nothing but this installer's
+    // entries and scaffolding changed; that also removes an install-added
+    // `"version": 1`.
     let mut root = read_json_object(path)?;
     let before = root.clone();
     if let Some(hooks) = root.get_mut("hooks").and_then(Value::as_object_mut) {
@@ -785,6 +791,9 @@ pub fn uninstall_flat_hooks(path: &Path, agent: &str, events: &[&str]) -> Result
     }
     let changed = root != before;
     if changed {
+        if restore_original_if_unchanged(path, &root, &["version"])? {
+            return Ok(true);
+        }
         write_json(path, &root)?;
     }
     Ok(changed)
@@ -867,6 +876,71 @@ pub fn verify_flat(path: &Path, agent: &str, events: &[&str]) -> VerifyStatus {
     } else {
         VerifyStatus::Missing
     }
+}
+
+// ---------------------------------------------------------------------------
+// Restoring a file byte-for-byte
+
+/// Backup path `write_json` keeps for the first edit of `path`.
+fn backup_path(path: &Path) -> PathBuf {
+    path.with_file_name(format!(
+        "{}.tinydiff.bak",
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "settings.json".to_string())
+    ))
+}
+
+/// Write the pre-install bytes back and drop the backup when the only
+/// differences are formatting, an empty scaffolding object the installer added
+/// or removed (`"hooks": {}`), or one of the `ignored` keys.
+///
+/// This is what makes `setup` and `uninstall` a true inverse: the installer
+/// re-serializes JSON, so an uninstall that merely removes its own entries
+/// leaves a reformatted file. Restoring is only safe when the surviving object
+/// is semantically the original, so a config the user edited afterwards is
+/// never clobbered.
+fn restore_original_if_unchanged(
+    path: &Path,
+    current: &Value,
+    ignored: &[&str],
+) -> Result<bool, AgentError> {
+    let backup = backup_path(path);
+    let Ok(raw) = fs::read_to_string(&backup) else {
+        return Ok(false);
+    };
+    let Ok(original) = serde_json::from_str::<Value>(&raw) else {
+        return Ok(false);
+    };
+    let (Some(current_object), Some(original_object)) = (current.as_object(), original.as_object())
+    else {
+        return Ok(false);
+    };
+
+    let scaffolding = |value: &Value| {
+        value.is_null()
+            || value.as_object().is_some_and(Map::is_empty)
+            || value.as_array().is_some_and(Vec::is_empty)
+    };
+
+    // Left: what is on disk now. Drop empty scaffolding and any key this
+    // installer may have added (`version`) that the original never had.
+    let mut left = current_object.clone();
+    left.retain(|key, value| {
+        !(scaffolding(value)
+            || (ignored.contains(&key.as_str()) && !original_object.contains_key(key)))
+    });
+    // Right: the backup, with the same scaffolding rule so an original
+    // `"hooks": {}` still matches after the installer removed it.
+    let mut right = original_object.clone();
+    right.retain(|_, value| !scaffolding(value));
+
+    if left != right {
+        return Ok(false);
+    }
+    crate::session::write_atomic(path, raw.as_bytes())?;
+    let _ = fs::remove_file(&backup);
+    Ok(true)
 }
 
 // ---------------------------------------------------------------------------
@@ -1100,6 +1174,284 @@ pub fn run_uninstall(
         }
     }
     Ok(BatchReport { results, errors })
+}
+
+// ---------------------------------------------------------------------------
+// Setup preview
+
+/// One changed config file in a dry-run plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilePlan {
+    /// Path as the user knows it (`$HOME/...`), not the sandbox path.
+    pub path: PathBuf,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+impl FilePlan {
+    pub fn existed(&self) -> bool {
+        self.before.is_some()
+    }
+
+    pub fn removed(&self) -> bool {
+        self.after.is_none()
+    }
+}
+
+/// What `setup` or `uninstall` would change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetupPlan {
+    pub files: Vec<FilePlan>,
+    /// Agents that would be touched, in registry order.
+    pub agents: Vec<&'static str>,
+}
+
+impl SetupPlan {
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    /// A unified diff of every changed file, ready to print.
+    pub fn render(&self) -> String {
+        if self.files.is_empty() {
+            return "tinydiff: no config changes\n".to_string();
+        }
+        let mut out = String::new();
+        for file in &self.files {
+            let before = file.before.as_deref().unwrap_or("");
+            let after = file.after.as_deref().unwrap_or("");
+            out.push_str(&format!("--- {}\n", file.path.display()));
+            out.push_str(&format!("+++ {}\n", file.path.display()));
+            for change in similar::TextDiff::from_lines(before, after).iter_all_changes() {
+                out.push(match change.tag() {
+                    similar::ChangeTag::Delete => '-',
+                    similar::ChangeTag::Insert => '+',
+                    similar::ChangeTag::Equal => ' ',
+                });
+                out.push_str(change.value());
+                if !change.value().ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Env keys that can move an adapter's config directory outside `$HOME`.
+const CONFIG_DIR_ENV: &[&str] = &[
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "GEMINI_CLI_HOME",
+    "QWEN_CODE_HOME",
+    "XDG_CONFIG_HOME",
+];
+
+/// Copy `source` into `target` four levels deep.
+///
+/// That covers `~/.claude/settings.json`,
+/// `~/.config/opencode/plugins/tinydiff.js` and `~/.cline/hooks/TaskStart`
+/// without walking a whole home directory. Contents are copied so a preview of
+/// an existing config diffs against the real text.
+fn mirror_config(source: &Path, target: &Path, depth: usize) {
+    if depth == 0 || !source.is_dir() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(source) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let destination = target.join(entry.file_name());
+        if path.is_dir() {
+            if fs::create_dir_all(&destination).is_ok() {
+                mirror_config(&path, &destination, depth - 1);
+            }
+        } else if path.is_file() {
+            let _ = fs::copy(&path, &destination);
+        }
+    }
+}
+
+fn snapshot_files(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(root: &Path, dir: &Path, files: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, files);
+            } else if let Ok(relative) = path.strip_prefix(root) {
+                if let Ok(bytes) = fs::read(&path) {
+                    files.insert(relative.to_path_buf(), bytes);
+                }
+            }
+        }
+    }
+    let mut files = std::collections::BTreeMap::new();
+    walk(root, root, &mut files);
+    files
+}
+
+/// Compute the plan for `setup` or `uninstall` without touching real configs.
+///
+/// The adapters write in place, so the preview mirrors the config layout into a
+/// private sandbox and runs the real installer there. Same code as the real
+/// run, nothing outside the sandbox read or written.
+pub fn plan_setup(
+    ctx: &AdapterContext,
+    selected: &[String],
+    all_agents: bool,
+    uninstall: bool,
+) -> Result<SetupPlan, AgentError> {
+    let sandbox = std::env::temp_dir().join(format!(
+        "tinydiff-setup-plan-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default()
+    ));
+    let result = plan_in_sandbox(&sandbox, ctx, selected, all_agents, uninstall);
+    let _ = fs::remove_dir_all(&sandbox);
+    result
+}
+
+fn plan_in_sandbox(
+    sandbox: &Path,
+    ctx: &AdapterContext,
+    selected: &[String],
+    all_agents: bool,
+    uninstall: bool,
+) -> Result<SetupPlan, AgentError> {
+    // Every real root is mirrored under `sandbox/fs`, keeping its absolute
+    // path, so a sandbox file maps back to the path the user knows.
+    let fs_root = sandbox.join("fs");
+    fs_root_placeholder(&fs_root)?;
+
+    let mut roots = vec![ctx.home.clone()];
+    for key in CONFIG_DIR_ENV {
+        if let Some(value) = ctx.env.get(key).filter(|value| !value.is_empty()) {
+            let configured = PathBuf::from(value);
+            if !roots.iter().any(|root| root == &configured) {
+                roots.push(configured);
+            }
+        }
+    }
+
+    let mut env = ctx.env.clone();
+    for root in &roots {
+        let mirrored = mirror_path(&fs_root, root);
+        mirror_config(root, &mirrored, 4);
+        if root != &ctx.home {
+            // Point the adapter at the mirrored copy.
+            for key in CONFIG_DIR_ENV {
+                if ctx
+                    .env
+                    .get(key)
+                    .is_some_and(|value| Path::new(value) == root.as_path())
+                {
+                    env = env.with(key, &mirrored.to_string_lossy());
+                }
+            }
+        }
+    }
+    let sandbox_ctx = AdapterContext {
+        home: mirror_path(&fs_root, &ctx.home),
+        binary: ctx.binary.clone(),
+        env,
+    };
+
+    let before = snapshot_files(&fs_root);
+    let results: Vec<&'static str> = if uninstall {
+        let batch = run_uninstall(&sandbox_ctx, selected)?;
+        if let Some((id, error)) = batch.errors.first() {
+            return Err(AgentError::Invalid(format!("{id}: {error}")));
+        }
+        batch.results.iter().map(|report| report.id).collect()
+    } else {
+        let batch = run_setup(&sandbox_ctx, selected, all_agents)?;
+        if let Some((id, error)) = batch.errors.first() {
+            return Err(AgentError::Invalid(format!("{id}: {error}")));
+        }
+        batch.results.iter().map(|report| report.id).collect()
+    };
+    let agents = results;
+    let after = snapshot_files(&fs_root);
+
+    let mut paths: Vec<&PathBuf> = before.keys().chain(after.keys()).collect();
+    paths.sort();
+    paths.dedup();
+    let mut files = Vec::new();
+    for relative in paths {
+        let old = before.get(relative);
+        let new = after.get(relative);
+        if old == new {
+            continue;
+        }
+        let Some(path) = real_path(relative) else {
+            continue;
+        };
+        files.push(FilePlan {
+            path,
+            before: old.map(|bytes| String::from_utf8_lossy(bytes).into_owned()),
+            after: new.map(|bytes| String::from_utf8_lossy(bytes).into_owned()),
+        });
+    }
+    Ok(SetupPlan { files, agents })
+}
+
+fn fs_root_placeholder(root: &Path) -> Result<(), AgentError> {
+    fs::create_dir_all(root)?;
+    Ok(())
+}
+
+/// `C:\Users\me` -> `<fs>/C/Users/me`, `/home/me` -> `<fs>/home/me`.
+fn mirror_path(fs_root: &Path, real: &Path) -> PathBuf {
+    let mut mirrored = fs_root.to_path_buf();
+    for component in real.components() {
+        match component {
+            // Keep the drive so `real_path` can rebuild an absolute path.
+            std::path::Component::Prefix(prefix) => {
+                let drive = prefix.as_os_str().to_string_lossy().replace(':', "");
+                mirrored.push(drive);
+            }
+            std::path::Component::RootDir | std::path::Component::CurDir => {}
+            other => mirrored.push(other.as_os_str()),
+        }
+    }
+    mirrored
+}
+
+/// Inverse of [`mirror_path`] for a path relative to the mirror root.
+///
+/// The first component is the drive (`C`) on Windows, or the top-level
+/// directory (`home`) on Unix.
+fn real_path(relative: &Path) -> Option<PathBuf> {
+    let mut components = relative.components();
+    let first = components
+        .next()?
+        .as_os_str()
+        .to_string_lossy()
+        .into_owned();
+    #[cfg(windows)]
+    {
+        let mut real = PathBuf::from(format!("{first}:\\"));
+        for component in components {
+            real.push(component.as_os_str());
+        }
+        Some(real)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut real = PathBuf::from("/");
+        real.push(first);
+        for component in components {
+            real.push(component.as_os_str());
+        }
+        Some(real)
+    }
 }
 
 // ---------------------------------------------------------------------------

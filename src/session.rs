@@ -61,6 +61,20 @@ impl EnvSnapshot {
         self.vars.get(&env_key(key)).map(String::as_str)
     }
 
+    /// A copy without `key`, for running an installer against a sandbox.
+    pub fn without(&self, key: &str) -> Self {
+        let mut vars = self.vars.clone();
+        vars.remove(&env_key(key));
+        EnvSnapshot { vars }
+    }
+
+    /// A copy with `key` set, for pointing an installer at a sandbox path.
+    pub fn with(&self, key: &str, value: &str) -> Self {
+        let mut vars = self.vars.clone();
+        vars.insert(env_key(key), value.to_string());
+        EnvSnapshot { vars }
+    }
+
     /// Global pause switch from the PRD.
     pub fn auto_disabled(&self) -> bool {
         matches!(self.get("TINYDIFF_AUTO"), Some("0"))
