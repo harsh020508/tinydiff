@@ -37,14 +37,26 @@ Install the binary, then jump straight to [Quick start](#quick-start) — there 
 **macOS / Linux**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/harsh020508/tinydiff/main/scripts/install.sh | sh
+# newest release
+curl -fsSL https://github.com/harsh020508/tinydiff/releases/latest/download/install.sh | sh
+
+# or pin the installer and the binary to one release
+curl -fsSL https://github.com/harsh020508/tinydiff/releases/download/v0.1.1/install.sh | sh
 ```
 
 **Windows (PowerShell)**
 
 ```powershell
-irm https://raw.githubusercontent.com/harsh020508/tinydiff/main/scripts/install.ps1 | iex
+# newest release
+irm https://github.com/harsh020508/tinydiff/releases/latest/download/install.ps1 | iex
+
+# or pin the installer and the binary to one release
+irm https://github.com/harsh020508/tinydiff/releases/download/v0.1.1/install.ps1 | iex
 ```
+
+Both installers accept an explicit version (`sh -s -- --version v0.1.1`,
+`-Version v0.1.1`). The installer and the archive come from the same release, so
+the pinned URL can never install a binary newer than the script you read.
 
 **Homebrew** (macOS and Linux)
 
