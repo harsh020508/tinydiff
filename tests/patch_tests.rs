@@ -491,6 +491,44 @@ fn truncated_untracked_files_are_never_partially_reverted() {
 }
 
 #[test]
+fn non_utf8_files_are_refused_without_a_stale_message() {
+    let working = TestRepo::new("non-utf8");
+    working.write("latin.txt", "one\n");
+    working.commit("base");
+    working.write_bytes("latin.txt", b"caf\xe9 one\ntwo\n");
+
+    let repo = working.repo();
+    let files = repo.changes(Scope::Unreviewed).expect("scan");
+    let change = files
+        .iter()
+        .find(|file| file.path == "latin.txt")
+        .expect("latin.txt listed");
+    assert!(change.non_utf8, "non-UTF-8 files are flagged");
+
+    let mut undo = UndoStack::new();
+    match revert_hunk(&repo, change, 0, &mut undo) {
+        Err(PatchError::NonUtf8 { path }) => assert_eq!(path, "latin.txt"),
+        other => panic!("expected NonUtf8, got {other:?}"),
+    }
+    match stage_hunk(&repo, change, 0) {
+        Err(PatchError::NonUtf8 { path }) => assert_eq!(path, "latin.txt"),
+        other => panic!("expected NonUtf8, got {other:?}"),
+    }
+    assert!(undo.is_empty());
+    assert_eq!(
+        fs::read(working.dir.join("latin.txt")).expect("read"),
+        b"caf\xe9 one\ntwo\n"
+    );
+
+    let message = PatchError::NonUtf8 {
+        path: "latin.txt".to_string(),
+    }
+    .to_string();
+    assert!(message.contains("not valid UTF-8"), "{message}");
+    assert!(!message.contains("changed"), "{message}");
+}
+
+#[test]
 fn scanning_works_from_a_subdirectory() {
     let working = TestRepo::new("subdir");
     working.write("src/deep/app.rs", "one\n");

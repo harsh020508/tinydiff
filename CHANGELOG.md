@@ -6,6 +6,9 @@ All notable changes to `tinydiff` will be documented in this file.
 
 ### Fixed
 
+- Hunk revert/stage works with `diff.noprefix=true` and paths stay plain with
+  `diff.mnemonicPrefix=true`: `git diff` now runs with explicit
+  `--src-prefix=a/` / `--dst-prefix=b/` and `--no-textconv` flags (B1, B2).
 - Push Lock now works in linked worktrees: the marker, allow file and managed
   `pre-push` hook live in the common git directory, so one lock covers the main
   checkout and every worktree of the repository.
@@ -34,6 +37,10 @@ All notable changes to `tinydiff` will be documented in this file.
 
 ### Changed
 
+- Every `git` invocation goes through one shared command builder, which sets
+  `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`, `core.quotepath=false` and
+  `LC_ALL=C`, so background reads no longer take the agent's index lock and
+  parsed output is never localized (R3, B6).
 - README drops the stale binary-size and test-count claims and the unused demo
   placeholder, and documents the installer setup flag and the real Push Lock
   limits. SECURITY.md gains supported versions, a response timeline and the new
