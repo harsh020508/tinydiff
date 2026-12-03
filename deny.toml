@@ -1,0 +1,59 @@
+# Dependency policy for `cargo deny check`, run by the CI `lint` job and by
+# hand from the repository root.
+
+[graph]
+# Check every target the release workflow builds, so a platform-specific
+# dependency cannot slip an unreviewed license or source past the check.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+]
+all-features = true
+
+[advisories]
+# Refuse unmaintained and unsound advisories, not just vulnerabilities;
+# `cargo audit` in the same job already watches the vulnerability feed.
+unmaintained = "all"
+unsound = "all"
+ignore = []
+
+[bans]
+# One version of a crate in the tree, and no wildcard requirements in a
+# dependency's manifest. The two skip entries are reviewed, transitive
+# duplicates that only the upstream crates can resolve.
+multiple-versions = "deny"
+wildcards = "deny"
+skip = [
+    { crate = "miniz_oxide", reason = "arboard pulls png, which pins an older miniz_oxide than flate2" },
+    { crate = "syn", reason = "the clap and ratatui proc-macro stacks resolve syn 2 alongside syn 3" },
+]
+
+[sources]
+# Dependencies come from crates.io only: no git forks and no private registries.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+
+[licenses]
+# Each allowed entry is a permissive license already in the tree, either
+# directly or as the chosen branch of an `OR` expression.
+confidence-threshold = 0.93
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
