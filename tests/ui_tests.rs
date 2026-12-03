@@ -1009,3 +1009,84 @@ fn push_confirmation_names_upstream_or_new_branch() {
     let jobs = press(&mut app, KeyCode::Char('y'));
     assert!(jobs.iter().any(|job| matches!(job.action, JobAction::Push)));
 }
+
+#[test]
+fn hunk_file_note_navigation_and_slash_filter() {
+    let mut multi_hunk = auth_file();
+    multi_hunk.hunks.push(Hunk {
+        old_start: 80,
+        old_len: 1,
+        new_start: 80,
+        new_len: 2,
+        section: "fn refresh()".to_string(),
+        lines: vec![DiffLine {
+            kind: LineKind::Add,
+            old_lineno: None,
+            new_lineno: Some(81),
+            content: "return refreshToken();".to_string(),
+            no_newline: false,
+        }],
+    });
+    let mut app = app_with(vec![multi_hunk, route_file()]);
+
+    // `n` / `p` jump across hunks, expanding collapsed files automatically.
+    assert_eq!(app.hunk_at_selection(), Some((0, 0)));
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.hunk_at_selection(), Some((0, 1)));
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.hunk_at_selection(), Some((1, 0)));
+    assert!(app.expanded.contains("src/api/route.ts"));
+    press(&mut app, KeyCode::Char('p'));
+    assert_eq!(app.hunk_at_selection(), Some((0, 1)));
+
+    // `f` / `F` jump between file headers.
+    press(&mut app, KeyCode::Char('f'));
+    assert_eq!(app.selected_row(), Some(Row::File { file: 1 }));
+    press(&mut app, KeyCode::Char('F'));
+    assert_eq!(app.selected_row(), Some(Row::File { file: 0 }));
+
+    // `@` jumps to the first hunk that has a queued review note.
+    press(&mut app, KeyCode::Char('@'));
+    assert!(app
+        .toast
+        .as_ref()
+        .is_some_and(|t| t.text.contains("No review notes")));
+
+    // Attach a note on file 1, hunk 0, jump back to file 0, then `@` jumps to file 1 hunk 0.
+    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('m'));
+    for ch in "check route".chars() {
+        press(&mut app, KeyCode::Char(ch));
+    }
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('F'));
+    assert_eq!(app.selected_row(), Some(Row::File { file: 0 }));
+    press(&mut app, KeyCode::Char('@'));
+    assert_eq!(app.hunk_at_selection(), Some((1, 0)));
+
+    // `/` filters files live; Enter keeps filter; Esc clears filter.
+    press(&mut app, KeyCode::Char('/'));
+    for ch in "auth".chars() {
+        press(&mut app, KeyCode::Char(ch));
+    }
+    let filtered = render(&mut app, 60, 24);
+    assert!(filtered.contains("src/auth.ts"), "{filtered}");
+    assert!(!filtered.contains("src/api/route.ts"), "{filtered}");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.search_query.as_deref(), Some("auth"));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.search_query.is_none());
+    let restored = render(&mut app, 60, 24);
+    assert!(restored.contains("src/api/route.ts"), "{restored}");
+
+    // Filtering to a nonexistent path renders a clear empty state.
+    press(&mut app, KeyCode::Char('/'));
+    for ch in "zzz".chars() {
+        press(&mut app, KeyCode::Char(ch));
+    }
+    press(&mut app, KeyCode::Enter);
+    let none_text = render(&mut app, 60, 24);
+    assert!(none_text.contains("No files matching"), "{none_text}");
+    press(&mut app, KeyCode::Esc);
+    assert!(app.search_query.is_none());
+}

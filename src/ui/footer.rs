@@ -627,6 +627,16 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
                 };
                 spans.push(Span::styled(clip(&text, hints_width), key_style));
             }
+            PromptKind::Search => {
+                let prefix = "/";
+                let input_budget = hints_width.saturating_sub(2);
+                spans.push(Span::styled(prefix, label_style));
+                spans.push(Span::styled(
+                    clip_tail(&prompt.input, input_budget),
+                    key_style,
+                ));
+                spans.push(Span::styled("▏", key_style));
+            }
         }
     } else if let Some(toast) = app.toast.as_ref().filter(|toast| toast.active()) {
         let color = if toast.error {

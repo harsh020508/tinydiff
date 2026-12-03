@@ -30,7 +30,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     let selected = app.selected_row();
     let theme = app.theme;
 
-    if app.files.is_empty() {
+    if app.files.is_empty() || app.rows.is_empty() {
         app.hit_map.clear();
         frame.render_widget(Paragraph::new(empty_state(app, &theme, inner)), area);
         return;
@@ -59,24 +59,30 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
 
 /// Quiet guidance when there is nothing to show in the current scope.
 fn empty_state(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
-    let texts: Vec<String> = if app.scope == Scope::Turn {
-        vec![
-            "No turn checkpoint yet".to_string(),
-            "Send a prompt in your agent or press s to snapshot".to_string(),
-        ]
-    } else if app.scope == Scope::Staged {
-        vec![
-            "Nothing staged".to_string(),
-            "Press a on a hunk in Unreviewed to stage it".to_string(),
-            "Press ? for keys · Tab to switch scope".to_string(),
-        ]
-    } else {
-        vec![
-            "Clean working tree".to_string(),
-            format!("Watching {} for edits...", app.repo_label()),
-            "Press ? for keys · Tab to switch scope".to_string(),
-        ]
-    };
+    let texts: Vec<String> =
+        if let Some(query) = app.search_query.as_deref().filter(|q| !q.is_empty()) {
+            vec![
+                format!("No files matching \"{query}\""),
+                "Press Esc to clear filter".to_string(),
+            ]
+        } else if app.scope == Scope::Turn {
+            vec![
+                "No turn checkpoint yet".to_string(),
+                "Send a prompt in your agent or press s to snapshot".to_string(),
+            ]
+        } else if app.scope == Scope::Staged {
+            vec![
+                "Nothing staged".to_string(),
+                "Press a on a hunk in Unreviewed to stage it".to_string(),
+                "Press ? for keys · Tab to switch scope".to_string(),
+            ]
+        } else {
+            vec![
+                "Clean working tree".to_string(),
+                format!("Watching {} for edits...", app.repo_label()),
+                "Press ? for keys · Tab to switch scope".to_string(),
+            ]
+        };
     let mut lines = Vec::new();
     for (index, text) in texts.iter().enumerate() {
         for (offset, wrapped) in wrap_text(text, width).into_iter().enumerate() {

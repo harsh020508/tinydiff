@@ -131,6 +131,8 @@ pub enum PromptKind {
     ConfirmCommitEnv {
         name: String,
     },
+    /// `/`: live case-insensitive filter by file path.
+    Search,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -272,6 +274,8 @@ pub struct App {
     pub terminal: crate::launcher::TerminalKind,
     /// Current agent session ID for multi-session switching.
     pub current_session_id: Option<String>,
+    /// Active `/` path filter (case-insensitive substring).
+    pub search_query: Option<String>,
     head: Option<String>,
     head_changed_at: Option<Instant>,
     had_dirty: bool,
@@ -385,6 +389,7 @@ impl App {
             last_theme_poll: Instant::now(),
             terminal: crate::launcher::detect(&crate::session::EnvSnapshot::from_process()),
             current_session_id: None,
+            search_query: None,
             head: None,
             head_changed_at: None,
             had_dirty: false,
@@ -735,10 +740,22 @@ impl App {
             .max(1)
     }
 
+    fn matches_search(&self, path: &str) -> bool {
+        match &self.search_query {
+            Some(query) if !query.is_empty() => path
+                .to_ascii_lowercase()
+                .contains(&query.to_ascii_lowercase()),
+            _ => true,
+        }
+    }
+
     fn rebuild_rows(&mut self) {
         let keep_row = self.selected_row();
         let mut rows = Vec::new();
         for (index, file) in self.files.iter().enumerate() {
+            if !self.matches_search(&file.path) {
+                continue;
+            }
             rows.push(Row::File { file: index });
             if !self.expanded.contains(&file.path) {
                 continue;
@@ -995,6 +1012,17 @@ impl App {
             }
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
+            KeyCode::Char('n') => self.jump_hunk(1),
+            KeyCode::Char('p') => self.jump_hunk(-1),
+            KeyCode::Char('f') => self.jump_file(1),
+            KeyCode::Char('F') => self.jump_file(-1),
+            KeyCode::Char('@') => self.jump_to_noted_hunk(),
+            KeyCode::Char('/') => {
+                self.prompt = Some(Prompt {
+                    kind: PromptKind::Search,
+                    input: self.search_query.clone().unwrap_or_default(),
+                });
+            }
             KeyCode::Enter => self.activate(),
             KeyCode::Tab => self.cycle_scope(jobs),
             KeyCode::Char('a') => self.start_stage(jobs),
@@ -1040,6 +1068,9 @@ impl App {
             KeyCode::Esc => {
                 self.toast = None;
                 self.pan = 0;
+                if self.search_query.take().is_some() {
+                    self.rebuild_rows();
+                }
             }
             _ => {}
         }
@@ -1063,6 +1094,147 @@ impl App {
         if let Some(Row::File { file }) = self.selected_row() {
             self.toggle_fold(file);
         }
+    }
+
+    fn visible_file_indices(&self) -> Vec<usize> {
+        self.files
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| self.matches_search(&file.path))
+            .map(|(idx, _)| idx)
+            .collect()
+    }
+
+    fn focus_hunk(&mut self, file: usize, hunk: usize) {
+        if let Some(change) = self.files.get(file) {
+            self.expanded.insert(change.path.clone());
+        }
+        self.rebuild_rows();
+        if let Some(pos) = self
+            .rows
+            .iter()
+            .position(
+                |row| matches!(*row, Row::Line { file: f, hunk: h, .. } if f == file && h == hunk),
+            )
+            .or_else(|| {
+                self.rows
+                    .iter()
+                    .position(|row| matches!(*row, Row::File { file: f } if f == file))
+            })
+        {
+            self.selected = pos;
+        }
+        self.dirty = true;
+    }
+
+    /// Jump to the next (`delta > 0`) or previous (`delta < 0`) hunk in view.
+    fn jump_hunk(&mut self, delta: isize) {
+        let mut hunks = Vec::new();
+        for file_idx in self.visible_file_indices() {
+            for hunk_idx in 0..self.files[file_idx].hunks.len() {
+                hunks.push((file_idx, hunk_idx));
+            }
+        }
+        if hunks.is_empty() {
+            self.toast("no hunks in view", false);
+            return;
+        }
+        let target_pos = match self.selected_row() {
+            Some(Row::Line { file, hunk, .. }) | Some(Row::Comment { file, hunk }) => {
+                let cur = hunks
+                    .iter()
+                    .position(|&(f, h)| f == file && h == hunk)
+                    .unwrap_or(0);
+                if delta >= 0 {
+                    (cur + 1) % hunks.len()
+                } else {
+                    (cur + hunks.len() - 1) % hunks.len()
+                }
+            }
+            Some(Row::File { file }) => {
+                let expanded = self
+                    .files
+                    .get(file)
+                    .is_some_and(|change| self.expanded.contains(&change.path));
+                if delta >= 0 {
+                    if expanded {
+                        if let Some(cur) = hunks.iter().position(|&(f, h)| f == file && h == 0) {
+                            (cur + 1) % hunks.len()
+                        } else {
+                            hunks.iter().position(|&(f, _)| f > file).unwrap_or(0)
+                        }
+                    } else {
+                        hunks.iter().position(|&(f, _)| f >= file).unwrap_or(0)
+                    }
+                } else {
+                    hunks
+                        .iter()
+                        .rposition(|&(f, _)| f < file)
+                        .unwrap_or(hunks.len() - 1)
+                }
+            }
+            _ => {
+                if delta >= 0 {
+                    0
+                } else {
+                    hunks.len() - 1
+                }
+            }
+        };
+        let (file, hunk) = hunks[target_pos];
+        self.focus_hunk(file, hunk);
+    }
+
+    /// Jump to the next (`delta > 0`) or previous (`delta < 0`) file header in view.
+    fn jump_file(&mut self, delta: isize) {
+        let visible = self.visible_file_indices();
+        if visible.is_empty() {
+            return;
+        }
+        let cur_file = match self.selected_row() {
+            Some(Row::File { file })
+            | Some(Row::Line { file, .. })
+            | Some(Row::Note { file })
+            | Some(Row::Comment { file, .. }) => Some(file),
+            _ => None,
+        };
+        let target_file = match cur_file.and_then(|f| visible.iter().position(|&idx| idx == f)) {
+            Some(pos) => {
+                let next = if delta >= 0 {
+                    (pos + 1) % visible.len()
+                } else {
+                    (pos + visible.len() - 1) % visible.len()
+                };
+                visible[next]
+            }
+            None => visible[0],
+        };
+        if let Some(pos) = self
+            .rows
+            .iter()
+            .position(|row| matches!(*row, Row::File { file } if file == target_file))
+        {
+            self.selected = pos;
+            self.dirty = true;
+        }
+    }
+
+    /// Jump to the first hunk in view that has a queued review note.
+    fn jump_to_noted_hunk(&mut self) {
+        for file_idx in self.visible_file_indices() {
+            let change = &self.files[file_idx];
+            for (hunk_idx, hunk) in change.hunks.iter().enumerate() {
+                if !self
+                    .review_queue
+                    .get_for_hunk(&self.root, &change.path, &hunk.header())
+                    .is_empty()
+                {
+                    self.focus_hunk(file_idx, hunk_idx);
+                    return;
+                }
+            }
+        }
+        self.toast("No review notes in this scope", false);
     }
 
     fn cycle_scope(&mut self, jobs: &mut Vec<Job>) {
@@ -1641,6 +1813,38 @@ impl App {
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
                 _ => {}
             },
+            PromptKind::Search => match key.code {
+                KeyCode::Esc => {
+                    keep = false;
+                    self.search_query = None;
+                    self.rebuild_rows();
+                }
+                KeyCode::Enter => {
+                    keep = false;
+                    let trimmed = prompt.input.trim().to_string();
+                    self.search_query = if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed)
+                    };
+                    self.rebuild_rows();
+                }
+                KeyCode::Backspace => {
+                    prompt.input.pop();
+                    self.search_query = if prompt.input.is_empty() {
+                        None
+                    } else {
+                        Some(prompt.input.clone())
+                    };
+                    self.rebuild_rows();
+                }
+                KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    prompt.input.push(ch);
+                    self.search_query = Some(prompt.input.clone());
+                    self.rebuild_rows();
+                }
+                _ => {}
+            },
         }
         if keep {
             self.prompt = Some(prompt);
@@ -2089,6 +2293,7 @@ impl App {
         self.rows.clear();
         self.display.clear();
         self.previous.clear();
+        self.search_query = None;
         self.head = None;
         self.head_changed_at = None;
         self.committed = None;
