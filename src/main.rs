@@ -129,7 +129,7 @@ enum Command {
     },
     /// Agent hook entry point: block AI pushes while Push Lock is on
     Guard {
-        /// Operation to guard (`push` or `pre-push`)
+        /// Operation to guard (`push`, `pre-push`, or `destructive`)
         #[arg(value_name = "KIND")]
         kind: String,
         /// Adapter id, e.g. claude or opencode
@@ -257,8 +257,10 @@ fn run_guard(
     argv: Vec<String>,
     env: &EnvSnapshot,
 ) -> ExitCode {
-    if kind != "push" && kind != "pre-push" {
-        eprintln!("tinydiff: unknown guard `{kind}` (expected `push` or `pre-push`)");
+    if kind != "push" && kind != "pre-push" && kind != "destructive" {
+        eprintln!(
+            "tinydiff: unknown guard `{kind}` (expected `push`, `pre-push`, or `destructive`)"
+        );
         return ExitCode::FAILURE;
     }
     let (cfg, _) = tinydiff::config::Config::load_or_default(env);
@@ -290,13 +292,30 @@ fn run_guard(
     // The shim passes the real argv, so a path containing spaces (`git -C "my
     // dir" push`) keeps its boundaries. A flattened `--command` string is only
     // the fallback for hook payloads that carry one.
-    let reason = if !argv.is_empty() {
-        tinydiff::push_lock::guard_argv_reason_with_policy(&cwd, &argv, &policy)
+    let reason = if kind == "destructive" {
+        if !argv.is_empty() {
+            tinydiff::push_lock::destructive_argv_reason(&cwd, &argv)
+        } else {
+            let command = direct_command
+                .or_else(|| hook_input.as_ref().map(guard_command))
+                .unwrap_or_default();
+            tinydiff::push_lock::destructive_command_reason(&cwd, &command)
+        }
+    } else if !argv.is_empty() {
+        tinydiff::push_lock::guard_argv_reason_with_policy(&cwd, &argv, &policy).or_else(|| {
+            cfg.destructive_guard
+                .then(|| tinydiff::push_lock::destructive_argv_reason(&cwd, &argv))
+                .flatten()
+        })
     } else {
         let command = direct_command
             .or_else(|| hook_input.as_ref().map(guard_command))
             .unwrap_or_default();
-        tinydiff::push_lock::guard_reason_with_policy(&cwd, &command, &policy)
+        tinydiff::push_lock::guard_reason_with_policy(&cwd, &command, &policy).or_else(|| {
+            cfg.destructive_guard
+                .then(|| tinydiff::push_lock::destructive_command_reason(&cwd, &command))
+                .flatten()
+        })
     };
     match reason {
         Some(reason) => {
