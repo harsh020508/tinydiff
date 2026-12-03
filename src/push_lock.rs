@@ -350,10 +350,8 @@ fn with_block(text: &str) -> Option<String> {
     if !cleaned.trim().is_empty() && !is_sh_hook(&cleaned) {
         return None;
     }
-    let mut lines = cleaned.lines();
-    let first = lines.next();
-    if first.is_some_and(|line| line.starts_with("#!")) {
-        let shebang = first.expect("shebang");
+    let first = cleaned.lines().next();
+    if let Some(shebang) = first.filter(|line| line.starts_with("#!")) {
         let rest_start = if cleaned[shebang.len()..].starts_with("\r\n") {
             shebang.len() + 2
         } else if cleaned[shebang.len()..].starts_with('\n') {

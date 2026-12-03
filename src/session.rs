@@ -251,6 +251,49 @@ pub fn detect_window_key(env: &EnvSnapshot) -> String {
     }
 }
 
+/// Create `dir` and its parents private to this user.
+///
+/// The `std::env::temp_dir()` fallback (no `$HOME`) is shared with every
+/// user on the machine, so the tree is created `0700` and a pre-existing
+/// directory owned by another user is refused instead of written into.
+fn ensure_private_dir(dir: &Path) -> io::Result<()> {
+    if let Ok(metadata) = fs::metadata(dir) {
+        // Only the target directory must be ours: ancestors such as `/tmp` are
+        // shared and root-owned on purpose.
+        #[cfg(unix)]
+        if owned_by_another_user(&metadata) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{} is owned by another user", dir.display()),
+            ));
+        }
+        #[cfg(not(unix))]
+        let _ = metadata;
+        return Ok(());
+    }
+    if let Some(parent) = dir.parent() {
+        if fs::metadata(parent).is_err() {
+            ensure_private_dir(parent)?;
+        }
+    }
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
+}
+
+#[cfg(unix)]
+fn owned_by_another_user(metadata: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // Safety: geteuid has no preconditions and cannot fail.
+    let current = unsafe { libc::geteuid() };
+    metadata.uid() != current
+}
+
 fn fnv1a(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in bytes {
@@ -270,7 +313,7 @@ pub fn now_secs() -> u64 {
 /// Write `bytes` through a temp file and an atomic rename.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        ensure_private_dir(parent)?;
     }
     let file_name = path
         .file_name()
@@ -417,6 +460,23 @@ mod tests {
             "tinydiff-session-{label}-{}-{unique}",
             std::process::id()
         )))
+    }
+
+    #[test]
+    fn session_directory_is_created_private() {
+        let paths = temp_paths("private-dir");
+        write_atomic(&paths.focus_file("pane"), b"{}").expect("write focus");
+        assert!(paths.base().is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(paths.base())
+                .expect("metadata")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700, "mode {mode:o}");
+        }
+        let _ = fs::remove_dir_all(paths.base());
     }
 
     #[test]
