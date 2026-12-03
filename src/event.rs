@@ -382,10 +382,10 @@ fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>, extra_env_patterns
         let branches = repository.list_local_branches().unwrap_or_default();
         let current_branch = repository.current_branch().ok().flatten();
         let unignored_env_paths = repository
-            .find_unignored_env_paths_with(extra_env_patterns)
+            .find_unstaged_secret_findings(extra_env_patterns)
             .unwrap_or_default();
         let staged_unignored_env_paths = repository
-            .find_staged_unignored_env_paths_with(extra_env_patterns)
+            .find_staged_secret_findings(extra_env_patterns)
             .unwrap_or_default();
         let output = JobOutput {
             root: job.root,

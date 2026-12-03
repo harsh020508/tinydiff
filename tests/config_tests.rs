@@ -153,12 +153,12 @@ fn extra_env_patterns_flag_unignored_matching_files() {
     let fixture = support::repo("config-extra-env");
     support::write(fixture.path(), "README.md", "hello\n");
     support::commit_all(fixture.path(), "init");
-    support::write(fixture.path(), "key.pem", "secret\n");
+    support::write(fixture.path(), "app.secret", "secret\n");
 
     let repo = tinydiff::git::Repo::open(fixture.path()).expect("open");
     assert!(repo.find_unignored_env_paths().expect("default").is_empty());
     let flagged = repo
-        .find_unignored_env_paths_with(&["*.pem".to_string()])
+        .find_unignored_env_paths_with(&["*.secret".to_string()])
         .expect("with extra pattern");
-    assert_eq!(flagged, vec!["key.pem"]);
+    assert_eq!(flagged, vec!["app.secret"]);
 }

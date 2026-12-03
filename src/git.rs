@@ -290,21 +290,7 @@ fn friendly_stderr(stderr: &str) -> String {
 }
 
 fn is_sensitive_env_path(path: &str, extra_patterns: &[String]) -> bool {
-    let Some(name) = Path::new(path).file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    if extra_patterns.iter().any(|pattern| {
-        crate::config::glob_match(pattern, path) || crate::config::glob_match(pattern, name)
-    }) {
-        return true;
-    }
-    if name != ".env" && !name.starts_with(".env.") {
-        return false;
-    }
-    !matches!(
-        name,
-        ".env.example" | ".env.sample" | ".env.template" | ".env.dist"
-    )
+    crate::secrets::is_sensitive_filename(path, extra_patterns)
 }
 
 fn first_error_line(stderr: &str) -> String {
@@ -673,6 +659,74 @@ impl Repo {
             .collect();
         self.filter_unignored_paths(&mut candidates)?;
         Ok(candidates)
+    }
+
+    /// Working-tree sensitive files and added-line secret findings (offline).
+    pub fn find_unstaged_secret_findings(
+        &self,
+        extra_patterns: &[String],
+    ) -> Result<Vec<String>, GitError> {
+        let mut findings = self.find_unignored_env_paths_with(extra_patterns)?;
+        let diff = self.raw_diff_for_secrets(false)?;
+        self.collect_diff_secret_findings(&diff, &mut findings);
+        let untracked = self.git(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+        for rel in untracked
+            .split('\0')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        {
+            let full = self.root.join(rel);
+            let Ok(meta) = std::fs::metadata(&full) else {
+                continue;
+            };
+            if meta.len() > MAX_FILE_BYTES {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&full) else {
+                continue;
+            };
+            for line in text.lines() {
+                if let Some(kind) = crate::secrets::scan_text_for_secret(line) {
+                    let label = format!("{kind} in {rel}");
+                    if !findings.contains(&label) {
+                        findings.push(label);
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(findings)
+    }
+
+    /// Staged sensitive files and added-line secret findings (offline).
+    pub fn find_staged_secret_findings(
+        &self,
+        extra_patterns: &[String],
+    ) -> Result<Vec<String>, GitError> {
+        let mut findings = self.find_staged_unignored_env_paths_with(extra_patterns)?;
+        let diff = self.raw_diff_for_secrets(true)?;
+        self.collect_diff_secret_findings(&diff, &mut findings);
+        Ok(findings)
+    }
+
+    fn raw_diff_for_secrets(&self, cached: bool) -> Result<String, GitError> {
+        let mut args = vec!["diff", "--no-color", "--no-ext-diff", "-U0"];
+        args.extend_from_slice(&crate::gitcmd::DIFF_OPTIONS);
+        if cached {
+            args.push("--cached");
+        }
+        self.git(&args)
+    }
+
+    fn collect_diff_secret_findings(&self, diff: &str, findings: &mut Vec<String>) {
+        for hit in crate::secrets::scan_diff_for_secrets(diff) {
+            if !self.is_path_ignored(&hit.path).unwrap_or(false) {
+                let label = format!("{} in {}", hit.kind, hit.path);
+                if !findings.contains(&label) {
+                    findings.push(label);
+                }
+            }
+        }
     }
 
     fn filter_unignored_paths(&self, candidates: &mut Vec<String>) -> Result<(), GitError> {

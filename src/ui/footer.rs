@@ -608,22 +608,30 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
                 spans.push(Span::styled(clip(&text, hints_width), key_style));
             }
             PromptKind::ConfirmStageEnv { name, .. } => {
-                let full = format!("Unignored .env file detected ({name}). Stage anyway? [y/N]");
+                let is_env = name.starts_with(".env") || name.contains("/.env");
+                let full = if is_env {
+                    format!("Unignored .env file detected ({name}). Stage anyway? [y/N]")
+                } else {
+                    format!("Secret risk detected ({name}). Stage anyway? [y/N]")
+                };
                 let text = if full.chars().count() <= hints_width {
                     full
                 } else {
-                    format!("Unignored {name} — stage? [y/N]")
+                    format!("Secret {name} — stage? [y/N]")
                 };
                 spans.push(Span::styled(clip(&text, hints_width), key_style));
             }
             PromptKind::ConfirmCommitEnv { name } => {
-                let full = format!(
-                    "Warning: {name} is staged and not in .gitignore. Commit anyway? [y/N]"
-                );
+                let is_env = name.starts_with(".env") || name.contains("/.env");
+                let full = if is_env {
+                    format!("Warning: {name} is staged and not in .gitignore. Commit anyway? [y/N]")
+                } else {
+                    format!("Warning: {name} detected in staged diff. Commit anyway? [y/N]")
+                };
                 let text = if full.chars().count() <= hints_width {
                     full
                 } else {
-                    format!("Unignored {name} staged — commit? [y/N]")
+                    format!("Secret {name} staged — commit? [y/N]")
                 };
                 spans.push(Span::styled(clip(&text, hints_width), key_style));
             }
