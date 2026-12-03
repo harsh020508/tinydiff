@@ -124,6 +124,14 @@ tinydiff run -- <cmd>
 
 `tinydiff setup` is only needed if you want the rail to appear when you run `claude` or `opencode` directly instead of typing `tinydiff` in front, or if you want permanent `PreToolUse` / `BeforeTool` hooks. It wires hooks for every coding agent it detects (`--all` installs every adapter).
 
+Preview first with `--dry-run`: it prints the exact config diff (unified, per file) and writes nothing. The preview runs the real installer against a sandboxed copy of your config, so it cannot describe a change the real run would not make. `tinydiff uninstall` is the inverse: it removes only its own entries and restores each file byte-for-byte when you have not edited it since, leaving a `.tinydiff.bak` backup of the original.
+
+```sh
+tinydiff setup --all --dry-run   # show the diff, write nothing
+tinydiff setup --all             # apply it
+tinydiff uninstall               # remove it again
+```
+
 ### Everyday flow
 
 1. **Start your agent** — `tinydiff <agent>` opens the window; the rail follows the turn live as files change.
@@ -244,7 +252,7 @@ tinydiff [PATH] [--all] [--width COLS] [--follow] [--theme THEME] [--agent ID] [
 tinydiff --here
 tinydiff <AGENT> [ARGS...] [--here]
 tinydiff run [--here] [--] CMD...
-tinydiff setup [AGENT...] [--agents IDS] [--all]
+tinydiff setup [AGENT...] [--agents IDS] [--all] [--dry-run]
 tinydiff uninstall [AGENT...]
 tinydiff doctor
 tinydiff theme [--explain] [--agent AGENT] [PATH]
