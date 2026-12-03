@@ -6,6 +6,9 @@ All notable changes to `tinydiff` will be documented in this file.
 
 ### Fixed
 
+- Quitting, panicking and killing the rail now share one terminal-restore
+  function that disables focus reporting and mouse capture, and SIGTERM/SIGHUP
+  stop the rail instead of leaving its pane tracking the mouse (B5).
 - Hunk revert/stage works with `diff.noprefix=true` and paths stay plain with
   `diff.mnemonicPrefix=true`: `git diff` now runs with explicit
   `--src-prefix=a/` / `--dst-prefix=b/` and `--no-textconv` flags (B1, B2).
