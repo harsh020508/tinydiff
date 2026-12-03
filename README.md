@@ -62,6 +62,21 @@ cargo install --path .   # or: cargo install tinydiff, once the crate is publish
 use the script installers above or `cargo install --path .` from a checkout
 until the registry tokens are configured.
 
+### Verify what you download
+
+Every archive is published with a `.sha256` file and a Sigstore build-provenance
+attestation. The installers check the checksum always, and also verify the
+attestation when `gh` is on `PATH`. To check a download yourself:
+
+```sh
+gh attestation verify tinydiff-x86_64-unknown-linux-gnu.tar.gz --repo harsh020508/tinydiff
+sha256sum -c tinydiff-x86_64-unknown-linux-gnu.tar.gz.sha256
+```
+
+The attestation binds the archive to the GitHub Actions release workflow that
+built it (`gh attestation verify` prints the workflow, commit and signer), so a
+compromised release would have to compromise the repository's OIDC identity too.
+
 ---
 
 ## Quick start

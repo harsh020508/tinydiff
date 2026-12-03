@@ -31,6 +31,28 @@ The project is pre-1.0; security fixes ship in the newest release only.
 - Push Lock's one-time allow file is mode `0600`, expires after 30 seconds and
   is removed by a drop guard on success, failure and panic.
 
+## Verifying a release
+
+Releases are built by the GitHub Actions workflow in
+`.github/workflows/release.yml`, and each archive gets a Sigstore build-provenance
+attestation (`actions/attest-build-provenance`) next to its `.sha256` file. The
+installers always verify the checksum; they also verify the attestation when
+`gh` is installed.
+
+```sh
+gh attestation verify tinydiff-<target>.tar.gz --repo harsh020508/tinydiff
+sha256sum -c tinydiff-<target>.tar.gz.sha256
+```
+
+`gh attestation verify` fails unless the archive was built by this repository's
+release workflow from a run identified by the GitHub OIDC token. A checksum
+alone only proves the bytes arrived intact; the attestation is what ties them to
+the build.
+
+The npm packages are published with `npm publish --provenance`, so
+`npm audit signatures` in a project that installed `@tinydiff/cli` verifies the
+same link.
+
 ## Push Lock: a guardrail, not a sandbox
 
 Push Lock is defense in depth against an agent that ignores instructions. It is
