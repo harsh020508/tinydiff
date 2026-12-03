@@ -129,7 +129,7 @@ enum Command {
     },
     /// Agent hook entry point: block AI pushes while Push Lock is on
     Guard {
-        /// Operation to guard (`push`)
+        /// Operation to guard (`push` or `pre-push`)
         #[arg(value_name = "KIND")]
         kind: String,
         /// Adapter id, e.g. claude or opencode
@@ -138,6 +138,9 @@ enum Command {
         /// Command to inspect instead of reading a hook payload from stdin
         #[arg(long, value_name = "CMD")]
         command: Option<String>,
+        /// Remote name for `pre-push` hook evaluation
+        #[arg(long, value_name = "REMOTE")]
+        remote: Option<String>,
         /// Structured argv from the `git` shim (`guard push --agent shim -- <git args>`);
         /// keeps argument boundaries that a flattened command string loses
         #[arg(
@@ -250,15 +253,34 @@ fn run_guard(
     kind: &str,
     _agent: &str,
     direct_command: Option<String>,
+    remote: Option<String>,
     argv: Vec<String>,
+    env: &EnvSnapshot,
 ) -> ExitCode {
-    if kind != "push" {
-        eprintln!("tinydiff: unknown guard `{kind}` (expected `push`)");
+    if kind != "push" && kind != "pre-push" {
+        eprintln!("tinydiff: unknown guard `{kind}` (expected `push` or `pre-push`)");
         return ExitCode::FAILURE;
     }
+    let (cfg, _) = tinydiff::config::Config::load_or_default(env);
+    let policy = tinydiff::push_lock::PushPolicy::from_config(&cfg);
     let mut input = String::new();
     if direct_command.is_none() && argv.is_empty() {
         let _ = io::stdin().read_to_string(&mut input);
+    }
+    if kind == "pre-push" {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        return match tinydiff::push_lock::guard_pre_push_hook(
+            &cwd,
+            remote.as_deref(),
+            &input,
+            &policy,
+        ) {
+            Some(reason) => {
+                eprintln!("{reason}");
+                ExitCode::from(2)
+            }
+            None => ExitCode::SUCCESS,
+        };
     }
     let hook_input = serde_json::from_str::<Value>(&input).ok();
     let cwd = hook_input
@@ -269,12 +291,12 @@ fn run_guard(
     // dir" push`) keeps its boundaries. A flattened `--command` string is only
     // the fallback for hook payloads that carry one.
     let reason = if !argv.is_empty() {
-        tinydiff::push_lock::guard_argv_reason(&cwd, &argv)
+        tinydiff::push_lock::guard_argv_reason_with_policy(&cwd, &argv, &policy)
     } else {
         let command = direct_command
             .or_else(|| hook_input.as_ref().map(guard_command))
             .unwrap_or_default();
-        tinydiff::push_lock::guard_reason(&cwd, &command)
+        tinydiff::push_lock::guard_reason_with_policy(&cwd, &command, &policy)
     };
     match reason {
         Some(reason) => {
@@ -393,8 +415,9 @@ fn run_command(command: Command) -> ExitCode {
             kind,
             agent,
             command,
+            remote,
             args,
-        } => run_guard(&kind, &agent, command, args),
+        } => run_guard(&kind, &agent, command, remote, args, &env),
         Command::Undo { list, restore } => run_undo(list, restore),
         Command::Signal {
             agent,

@@ -62,22 +62,27 @@ tinydiff_git_dir=$(git rev-parse --git-common-dir 2>/dev/null)
 [ -n "$tinydiff_git_dir" ] || tinydiff_git_dir=.git
 tinydiff_allow="$tinydiff_git_dir/tinydiff-push-allow"
 if [ -z "${TINYDIFF_PUSH_TOKEN:-}" ] || [ ! -f "$tinydiff_allow" ]; then
-  echo "tinydiff: push blocked by Push Lock (press P in tinydiff, or L to unlock)" >&2
-  exit 1
-fi
-tinydiff_file_token=$(cut -f1 "$tinydiff_allow" 2>/dev/null)
-tinydiff_file_time=$(cut -f2 "$tinydiff_allow" 2>/dev/null)
-if [ "$tinydiff_file_token" != "$TINYDIFF_PUSH_TOKEN" ]; then
-  echo "tinydiff: push blocked by Push Lock (token mismatch; press P in tinydiff)" >&2
-  exit 1
-fi
-tinydiff_now=$(date +%s 2>/dev/null || echo 0)
-case "$tinydiff_file_time" in ''|*[!0-9]*) tinydiff_file_time=0 ;; esac
-case "$tinydiff_now" in ''|*[!0-9]*) tinydiff_now=0 ;; esac
-tinydiff_age=$((tinydiff_now - tinydiff_file_time))
-if [ "$tinydiff_now" -eq 0 ] || [ "$tinydiff_age" -lt 0 ] || [ "$tinydiff_age" -ge 30 ]; then
-  echo "tinydiff: push blocked by Push Lock (token expired; press P in tinydiff)" >&2
-  exit 1
+  if command -v tinydiff >/dev/null 2>&1 && tinydiff guard pre-push --agent hook --remote "${1:-}" >/dev/null 2>&1; then
+    :
+  else
+    echo "tinydiff: push blocked by Push Lock (press P in tinydiff, or L to unlock)" >&2
+    exit 1
+  fi
+else
+  tinydiff_file_token=$(cut -f1 "$tinydiff_allow" 2>/dev/null)
+  tinydiff_file_time=$(cut -f2 "$tinydiff_allow" 2>/dev/null)
+  if [ "$tinydiff_file_token" != "$TINYDIFF_PUSH_TOKEN" ]; then
+    echo "tinydiff: push blocked by Push Lock (token mismatch; press P in tinydiff)" >&2
+    exit 1
+  fi
+  tinydiff_now=$(date +%s 2>/dev/null || echo 0)
+  case "$tinydiff_file_time" in ''|*[!0-9]*) tinydiff_file_time=0 ;; esac
+  case "$tinydiff_now" in ''|*[!0-9]*) tinydiff_now=0 ;; esac
+  tinydiff_age=$((tinydiff_now - tinydiff_file_time))
+  if [ "$tinydiff_now" -eq 0 ] || [ "$tinydiff_age" -lt 0 ] || [ "$tinydiff_age" -ge 30 ]; then
+    echo "tinydiff: push blocked by Push Lock (token expired; press P in tinydiff)" >&2
+    exit 1
+  fi
 fi
 # tinydiff:push-lock:v2:end
 "#;
@@ -207,9 +212,67 @@ pub fn pre_push_hook_path(root: &Path) -> Option<PathBuf> {
         .map(|dir| dir.join("hooks").join("pre-push"))
 }
 
-/// The guard `--command`/argv entry point: `true` when `args` (a real `git`
-/// argv, program name first) would push while the lock is on.
+/// Optional branch/remote scoping for Push Lock (from `config.toml`).
+///
+/// When both lists are empty, Push Lock applies to every push. When either is
+/// non-empty, non-force pushes targeting unprotected branches/remotes are
+/// allowed while force-pushes and ambiguous pushes stay blocked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PushPolicy {
+    pub protected_branches: Vec<String>,
+    pub protected_remotes: Vec<String>,
+}
+
+impl PushPolicy {
+    pub fn from_config(config: &crate::config::Config) -> Self {
+        PushPolicy {
+            protected_branches: config.protected_branches.clone(),
+            protected_remotes: config.protected_remotes.clone(),
+        }
+    }
+
+    pub fn is_unscoped(&self) -> bool {
+        self.protected_branches.is_empty() && self.protected_remotes.is_empty()
+    }
+
+    pub fn blocks_target(&self, remote: Option<&str>, branch: Option<&str>) -> bool {
+        if self.is_unscoped() {
+            return true;
+        }
+        let remote_matches = if self.protected_remotes.is_empty() {
+            true
+        } else {
+            remote.is_none_or(|r| {
+                self.protected_remotes
+                    .iter()
+                    .any(|pat| crate::config::glob_match(pat, r))
+            })
+        };
+        let branch_matches = if self.protected_branches.is_empty() {
+            true
+        } else {
+            branch.is_none_or(|b| {
+                self.protected_branches
+                    .iter()
+                    .any(|pat| crate::config::glob_match(pat, b))
+            })
+        };
+        remote_matches && branch_matches
+    }
+}
+
+/// The guard `--command`/argv entry point: returns a block reason when `args`
+/// would perform a protected push while the lock is on.
 pub fn guard_argv_reason(root: &Path, args: &[String]) -> Option<String> {
+    guard_argv_reason_with_policy(root, args, &PushPolicy::default())
+}
+
+/// Branch-aware variant of [`guard_argv_reason`].
+pub fn guard_argv_reason_with_policy(
+    root: &Path,
+    args: &[String],
+    policy: &PushPolicy,
+) -> Option<String> {
     if !is_push_locked(root) {
         return None;
     }
@@ -229,7 +292,10 @@ pub fn guard_argv_reason(root: &Path, args: &[String]) -> Option<String> {
     let first = args.first()?;
     let rest = if is_git_word(first) { &args[1..] } else { args };
     let aliases = git_aliases(root);
-    if git_args_push(rest, &aliases) {
+    if !git_args_push(rest, &aliases) {
+        return None;
+    }
+    if push_args_blocked_by_policy(root, rest, &aliases, policy) {
         Some(BLOCK_REASON.to_string())
     } else {
         None
@@ -1338,6 +1404,11 @@ pub fn git_aliases(root: &Path) -> Vec<(String, String)> {
 
 /// Block reason when this repository is locked and `command` pushes.
 pub fn guard_reason(root: &Path, command: &str) -> Option<String> {
+    guard_reason_with_policy(root, command, &PushPolicy::default())
+}
+
+/// Branch-aware variant of [`guard_reason`].
+pub fn guard_reason_with_policy(root: &Path, command: &str, policy: &PushPolicy) -> Option<String> {
     if !is_push_locked(root) {
         return None;
     }
@@ -1350,11 +1421,272 @@ pub fn guard_reason(root: &Path, command: &str) -> Option<String> {
         return None;
     }
     let aliases = git_aliases(root);
-    if contains_push_full(command, &aliases) {
+    if !contains_push_full(command, &aliases) {
+        return None;
+    }
+    if policy.is_unscoped() || command_blocked_by_policy(root, command, &aliases, policy) {
         Some(BLOCK_REASON.to_string())
     } else {
         None
     }
+}
+
+/// `pre-push` hook guard: inspect `<local_ref> <local_sha> <remote_ref> <remote_sha>`
+/// lines from Git's stdin against `policy`.
+pub fn guard_pre_push_hook(
+    root: &Path,
+    remote: Option<&str>,
+    stdin: &str,
+    policy: &PushPolicy,
+) -> Option<String> {
+    if !is_push_locked(root) || token_allows(root) {
+        return None;
+    }
+    if policy.is_unscoped() {
+        return Some(BLOCK_REASON.to_string());
+    }
+    let remote = remote.map(str::trim).filter(|s| !s.is_empty());
+    let mut saw_ref = false;
+    for line in stdin.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        saw_ref = true;
+        let mut fields = line.split_whitespace();
+        let _local_ref = fields.next();
+        let _local_sha = fields.next();
+        let remote_ref = fields.next();
+        let branch = remote_ref.map(|r| r.strip_prefix("refs/heads/").unwrap_or(r));
+        if policy.blocks_target(remote, branch) {
+            return Some(BLOCK_REASON.to_string());
+        }
+    }
+    if !saw_ref && policy.blocks_target(remote, None) {
+        return Some(BLOCK_REASON.to_string());
+    }
+    None
+}
+
+fn current_branch_name(root: &Path) -> Option<String> {
+    let branch = git_output(root, &["rev-parse", "--abbrev-ref", "HEAD"]).ok()?;
+    if branch.is_empty() || branch == "HEAD" {
+        None
+    } else {
+        Some(branch)
+    }
+}
+
+fn default_remote_for_branch(root: &Path, branch: Option<&str>) -> Option<String> {
+    if let Some(branch) = branch {
+        if let Ok(remote) = git_output(
+            root,
+            &["config", "--get", &format!("branch.{branch}.remote")],
+        ) {
+            if !remote.is_empty() {
+                return Some(remote);
+            }
+        }
+    }
+    Some("origin".to_string())
+}
+
+fn push_args_blocked_by_policy(
+    root: &Path,
+    args: &[String],
+    aliases: &[(String, String)],
+    policy: &PushPolicy,
+) -> bool {
+    if policy.is_unscoped() {
+        return true;
+    }
+    let mut effective_root = root.to_path_buf();
+    let mut cursor = 0usize;
+    let mut push_index: Option<usize> = None;
+
+    while cursor < args.len() {
+        let word = &args[cursor];
+        match word.as_str() {
+            "-C" => {
+                if let Some(dir) = args.get(cursor + 1) {
+                    let p = PathBuf::from(dir);
+                    effective_root = if p.is_absolute() {
+                        p
+                    } else {
+                        effective_root.join(p)
+                    };
+                }
+                cursor += 2;
+            }
+            w if w.starts_with("-C") && w.len() > 2 => {
+                let p = PathBuf::from(&w[2..]);
+                effective_root = if p.is_absolute() {
+                    p
+                } else {
+                    effective_root.join(p)
+                };
+                cursor += 1;
+            }
+            "-c" | "--git-dir" | "--work-tree" | "--exec-path" | "--namespace" | "--config-env"
+            | "--super-prefix" => {
+                cursor += 2;
+            }
+            w if path_flag_prefix(w) => cursor += 1,
+            "--no-pager" | "--no-optional-locks" | "--paginate" => cursor += 1,
+            w if w.starts_with('-') => cursor += 1,
+            "push" => {
+                push_index = Some(cursor);
+                break;
+            }
+            "send-pack" | "http-push" | "submodule" => return true,
+            name => {
+                if aliases.iter().any(|(alias, _)| alias == name) {
+                    return true;
+                }
+                return true;
+            }
+        }
+    }
+
+    let Some(start) = push_index else {
+        return true;
+    };
+    let push_args = &args[start + 1..];
+    let mut end_of_opts = false;
+    let mut remote_opt: Option<String> = None;
+    let mut positionals: Vec<&str> = Vec::new();
+    let mut i = 0usize;
+    while i < push_args.len() {
+        let arg = push_args[i].as_str();
+        if !end_of_opts {
+            if arg == "--" {
+                end_of_opts = true;
+                i += 1;
+                continue;
+            }
+            if arg == "--force"
+                || arg == "-f"
+                || arg == "--force-with-lease"
+                || arg.starts_with("--force-with-lease=")
+                || arg == "--force-if-includes"
+                || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains('f'))
+            {
+                return true;
+            }
+            if matches!(arg, "--all" | "--mirror" | "--tags" | "--delete" | "-d") {
+                return true;
+            }
+            if let Some(repo) = arg.strip_prefix("--repo=") {
+                remote_opt = Some(repo.to_string());
+                i += 1;
+                continue;
+            }
+            if matches!(
+                arg,
+                "-o" | "--push-option" | "--receive-pack" | "--exec" | "--repo"
+            ) {
+                if arg == "--repo" {
+                    remote_opt = push_args.get(i + 1).cloned();
+                }
+                i += 2;
+                continue;
+            }
+            if arg.starts_with('-') {
+                i += 1;
+                continue;
+            }
+        }
+        positionals.push(arg);
+        i += 1;
+    }
+
+    let (remote, refspecs) = if let Some(remote) = remote_opt {
+        (Some(remote), &positionals[..])
+    } else if let Some((first, rest)) = positionals.split_first() {
+        (Some((*first).to_string()), rest)
+    } else {
+        let cur = current_branch_name(&effective_root);
+        let remote = default_remote_for_branch(&effective_root, cur.as_deref());
+        (remote, &positionals[..])
+    };
+
+    if refspecs.is_empty() {
+        let cur = current_branch_name(&effective_root);
+        return policy.blocks_target(remote.as_deref(), cur.as_deref());
+    }
+
+    for spec in refspecs {
+        if spec.starts_with('+') || spec.starts_with(':') {
+            return true;
+        }
+        let target = spec
+            .split_once(':')
+            .map(|(src, dst)| if dst.is_empty() { src } else { dst })
+            .unwrap_or(*spec);
+        let resolved_branch = if target == "HEAD" {
+            current_branch_name(&effective_root)
+        } else {
+            Some(
+                target
+                    .strip_prefix("refs/heads/")
+                    .unwrap_or(target)
+                    .to_string(),
+            )
+        };
+        if policy.blocks_target(remote.as_deref(), resolved_branch.as_deref()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn command_blocked_by_policy(
+    root: &Path,
+    command: &str,
+    aliases: &[(String, String)],
+    policy: &PushPolicy,
+) -> bool {
+    // Any dynamic expansion, eval, or subshell is conservatively blocked.
+    if command.contains('$') {
+        return true;
+    }
+    let segs = segments(command);
+    if segs.is_empty() {
+        return true;
+    }
+    let mut verified_git_push = false;
+    for raw_words in segs {
+        let words = strip_wrappers(&raw_words);
+        let Some(first) = words.first() else {
+            continue;
+        };
+        if basename(first).eq_ignore_ascii_case("eval") {
+            return true;
+        }
+        if is_shell(first) {
+            let Some(payload) = shell_payload(&words) else {
+                return true;
+            };
+            if contains_push_full(&payload, aliases) {
+                verified_git_push = true;
+                if command_blocked_by_policy(root, &payload, aliases, policy) {
+                    return true;
+                }
+            }
+            continue;
+        }
+        if is_git_word(first) {
+            if git_args_push(&words[1..], aliases) {
+                verified_git_push = true;
+                if push_args_blocked_by_policy(root, &words[1..], aliases, policy) {
+                    return true;
+                }
+            }
+            continue;
+        }
+        // Embedded push inside a non-shell/non-git command (e.g. `python -c "os.system('git push')"`).
+        let joined = raw_words.join(" ");
+        if raw_push_scan(&joined) {
+            return true;
+        }
+    }
+    !verified_git_push
 }
 
 #[cfg(test)]
