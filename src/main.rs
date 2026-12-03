@@ -42,6 +42,11 @@ struct Cli {
     #[arg(long)]
     all: bool,
 
+    /// Split the rail into this terminal (`tinydiff --here`); the agent
+    /// shorthand reads the same flag as `tinydiff <agent> --here`
+    #[arg(long)]
+    here: bool,
+
     /// Clamp the rail to this many columns (34-48 recommended)
     #[arg(long, value_name = "COLS")]
     width: Option<u16>,
@@ -559,6 +564,7 @@ fn run_open(path: Option<PathBuf>) -> ExitCode {
     run_rail(Cli {
         path,
         all: false,
+        here: false,
         width: None,
         follow: false,
         window_key: None,
@@ -746,6 +752,35 @@ fn run_rail(cli: Cli) -> ExitCode {
     drop(repo);
 
     let session = Session::discover_with_key(cli.window_key.as_deref());
+    // `tinydiff --here` splits this terminal so the rail lands in the new
+    // pane. A terminal with no split API (or a failed split) still opens the
+    // rail in place, so the documented flag never ends in a clap error.
+    if cli.here {
+        let terminal = tinydiff::launcher::detect(&EnvSnapshot::from_process());
+        let split = std::env::current_exe().ok().and_then(|exe| {
+            tinydiff::launcher::split_plan(
+                terminal,
+                &root,
+                &exe,
+                &session.window_key,
+                cli.agent.as_deref(),
+            )
+        });
+        if let Some(plan) = split {
+            return match tinydiff::launcher::spawn(&plan) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("tinydiff: could not split this terminal: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        eprintln!(
+            "tinydiff: {} has no split API; opening the rail here instead ({})",
+            terminal.label(),
+            terminal.manual_hint()
+        );
+    }
     // A manual launch always overrides a previous `q` dismissal.
     let _ = session::clear_dismissal(&session);
 
@@ -804,4 +839,26 @@ fn install_panic_hook() {
         ratatui::restore();
         previous(info);
     }));
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    #[test]
+    fn bare_here_is_a_rail_flag_not_a_clap_error() {
+        let cli = Cli::try_parse_from(["tinydiff", "--here"]).expect("--here alone");
+        assert!(cli.here);
+        assert!(cli.command.is_none());
+    }
+
+    #[test]
+    fn here_before_an_agent_stays_a_launch_invocation() {
+        // The launcher shorthand is parsed before clap runs, so this form never
+        // reaches the `here` flag the test above covers.
+        let argv = ["--here".to_string(), "claude".to_string()];
+        let invocation = tinydiff::launcher::parse_agent_invocation(&argv).expect("--here claude");
+        assert!(invocation.here);
+        assert_eq!(invocation.agent, "claude");
+    }
 }

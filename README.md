@@ -83,6 +83,8 @@ Already sitting in the pane you want to keep? Split it in place instead:
 tinydiff --here opencode
 ```
 
+`tinydiff --here` on its own splits just the rail into the current terminal.
+
 The rail reads that agent's own theme on the first frame, guards unignored `.env` files, and enforces Push Lock for the session. It also injects a temporary `PATH` git shim while the agent runs, then removes it when the agent exits.
 
 Wrapping a command that has no adapter still works:
@@ -212,6 +214,7 @@ Press `b` to open an inline numbered picker of local branches. Clean working tre
 
 ```sh
 tinydiff [PATH] [--all] [--width COLS] [--follow] [--theme THEME] [--agent ID] [--window-key KEY]
+tinydiff --here
 tinydiff <AGENT> [ARGS...] [--here]
 tinydiff run [--here] [--] CMD...
 tinydiff setup [AGENT...] [--agents IDS] [--all]

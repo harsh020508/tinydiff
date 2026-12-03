@@ -45,6 +45,24 @@ jobs:
       - name: Verify the crate packages cleanly
         run: cargo package --locked
 
+  lint:
+    name: lint (audit, actionlint, shellcheck)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-audit and shellcheck
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,shellcheck
+      - name: Audit dependencies
+        run: cargo audit
+      - name: Lint workflows
+        uses: raven-actions/actionlint@v2
+      - name: Lint shell scripts
+        run: shellcheck scripts/*.sh assets/*.sh
+
   msrv:
     name: msrv (1.88)
     runs-on: ubuntu-latest
