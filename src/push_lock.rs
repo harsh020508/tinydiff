@@ -1689,6 +1689,337 @@ fn command_blocked_by_policy(
     !verified_git_push
 }
 
+/// Inspect a `git` argument slice for destructive operations (`reset --hard`,
+/// `clean -fd`, `checkout -- .`, `restore .`, `branch -D`, `push --force*`,
+/// `stash drop/clear`).
+pub fn destructive_argv_reason(root: &Path, args: &[String]) -> Option<String> {
+    let first = args.first()?;
+    let rest = if is_git_word(first) { &args[1..] } else { args };
+    let aliases = git_aliases(root);
+    destructive_git_args(rest, &aliases)
+}
+
+/// Inspect a shell command string for opt-in destructive operations.
+pub fn destructive_command_reason(root: &Path, command: &str) -> Option<String> {
+    let aliases = git_aliases(root);
+    let expanded = expand_assignments(&normalize_ifs(command));
+    destructive_in_command(root, &expanded, &aliases)
+}
+
+fn destructive_in_command(
+    root: &Path,
+    command: &str,
+    aliases: &[(String, String)],
+) -> Option<String> {
+    for raw_words in segments(command) {
+        let words = strip_wrappers(&raw_words);
+        let Some(first) = words.first() else {
+            continue;
+        };
+        if basename(first).eq_ignore_ascii_case("eval") {
+            if let Some(reason) = destructive_in_command(root, &words[1..].join(" "), aliases) {
+                return Some(reason);
+            }
+            continue;
+        }
+        if is_shell(first) {
+            if let Some(payload) = shell_payload(&words) {
+                if let Some(reason) = destructive_in_command(root, &payload, aliases) {
+                    return Some(reason);
+                }
+            }
+            continue;
+        }
+        if is_git_word(first) {
+            if let Some(reason) = destructive_git_args(&words[1..], aliases) {
+                return Some(reason);
+            }
+            continue;
+        }
+        if matches!(
+            basename(first).to_ascii_lowercase().as_str(),
+            "rm" | "rm.exe"
+        ) {
+            if let Some(reason) = destructive_rm_args(root, &words[1..]) {
+                return Some(reason);
+            }
+            // On Windows, unquoted `C:\repo\path` loses backslashes under POSIX
+            // backslash escaping; check the raw whitespace-split tokens too.
+            let raw_fallback: Vec<String> = command
+                .split_whitespace()
+                .map(|w| w.trim_matches(|c| c == '"' || c == '\'').to_string())
+                .collect();
+            if let Some(pos) = raw_fallback
+                .iter()
+                .position(|w| matches!(basename(w).to_ascii_lowercase().as_str(), "rm" | "rm.exe"))
+            {
+                if let Some(reason) = destructive_rm_args(root, &raw_fallback[pos + 1..]) {
+                    return Some(reason);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn destructive_git_args(args: &[String], aliases: &[(String, String)]) -> Option<String> {
+    let mut aliases = aliases.to_vec();
+    let mut cursor = 0usize;
+    while cursor < args.len() {
+        let word = args[cursor].as_str();
+        match word {
+            "-c" => {
+                if let Some(pair) = args.get(cursor + 1).and_then(|spec| inline_alias(spec)) {
+                    aliases.push(pair);
+                }
+                cursor += 2;
+            }
+            "-C" | "--git-dir" | "--work-tree" | "--exec-path" | "--namespace" | "--config-env"
+            | "--super-prefix" => {
+                cursor += 2;
+            }
+            w if path_flag_prefix(w) => cursor += 1,
+            "--no-pager" | "--no-optional-locks" | "--paginate" => cursor += 1,
+            w if w.starts_with('-') => cursor += 1,
+            sub => {
+                let rest = &args[cursor + 1..];
+                return match sub {
+                    "reset" if rest.iter().any(|a| a == "--hard") => {
+                        Some("tinydiff: destructive guard blocked `git reset --hard`".to_string())
+                    }
+                    "clean" if is_destructive_clean(rest) => {
+                        Some("tinydiff: destructive guard blocked `git clean -fd`".to_string())
+                    }
+                    "checkout" if targets_repo_dot(rest, true) => {
+                        Some("tinydiff: destructive guard blocked `git checkout -- .`".to_string())
+                    }
+                    "restore" if targets_repo_dot(rest, false) => {
+                        Some("tinydiff: destructive guard blocked `git restore .`".to_string())
+                    }
+                    "branch" if is_destructive_branch(rest) => {
+                        Some("tinydiff: destructive guard blocked `git branch -D`".to_string())
+                    }
+                    "push" if is_force_push(rest) => Some(
+                        "tinydiff: destructive guard blocked force push (`git push --force`)"
+                            .to_string(),
+                    ),
+                    "stash" if rest.first().is_some_and(|a| a == "drop" || a == "clear") => {
+                        Some(format!(
+                            "tinydiff: destructive guard blocked `git stash {}`",
+                            rest[0]
+                        ))
+                    }
+                    other => {
+                        if let Some((_, expansion)) =
+                            aliases.iter().find(|(alias, _)| alias == other)
+                        {
+                            let body = expansion.trim().strip_prefix('!').unwrap_or(expansion);
+                            let words: Vec<String> =
+                                body.split_whitespace().map(str::to_string).collect();
+                            let stripped = strip_wrappers(&words);
+                            if stripped.first().is_some_and(|w| is_git_word(w)) {
+                                return destructive_git_args(&stripped[1..], &aliases);
+                            }
+                            return destructive_git_args(&stripped, &aliases);
+                        }
+                        None
+                    }
+                };
+            }
+        }
+    }
+    None
+}
+
+fn is_destructive_clean(args: &[String]) -> bool {
+    let mut force = false;
+    let mut dirs = false;
+    let mut dry_run = false;
+    for arg in args {
+        if arg == "--" {
+            break;
+        }
+        if arg == "--dry-run" {
+            dry_run = true;
+        } else if arg == "--force" {
+            force = true;
+        } else if arg.starts_with('-') && !arg.starts_with("--") {
+            let flags = &arg[1..];
+            if flags.contains('n') {
+                dry_run = true;
+            }
+            if flags.contains('f') {
+                force = true;
+            }
+            if flags.contains('d') {
+                dirs = true;
+            }
+        }
+    }
+    !dry_run && force && dirs
+}
+
+fn targets_repo_dot(args: &[String], require_dash_dash_or_dot_only: bool) -> bool {
+    let mut after_sep = false;
+    let mut skip_next = false;
+    for arg in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if !after_sep {
+            if arg == "--" {
+                after_sep = true;
+                continue;
+            }
+            if matches!(arg.as_str(), "-b" | "-B" | "--orphan" | "-s" | "--source") {
+                skip_next = true;
+                continue;
+            }
+            if arg.starts_with('-') {
+                continue;
+            }
+        }
+        let cleaned = arg.trim_end_matches(['/', '\\']);
+        if cleaned == "." && (after_sep || !require_dash_dash_or_dot_only || args.len() == 1) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_destructive_branch(args: &[String]) -> bool {
+    let mut delete = false;
+    let mut force = false;
+    for arg in args {
+        if arg == "--" {
+            break;
+        }
+        if arg == "--delete" || arg == "-d" {
+            delete = true;
+        } else if arg == "--force" || arg == "-f" {
+            force = true;
+        } else if arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('D') {
+            return true;
+        }
+    }
+    delete && force
+}
+
+fn is_force_push(args: &[String]) -> bool {
+    let mut end_of_opts = false;
+    let mut skip_next = false;
+    for arg in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if !end_of_opts {
+            if arg == "--" {
+                end_of_opts = true;
+                continue;
+            }
+            if matches!(
+                arg.as_str(),
+                "-o" | "--push-option" | "--receive-pack" | "--exec" | "--repo"
+            ) {
+                skip_next = true;
+                continue;
+            }
+            if arg == "--force"
+                || arg == "-f"
+                || arg == "--force-with-lease"
+                || arg.starts_with("--force-with-lease=")
+                || arg == "--force-if-includes"
+                || (arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('f'))
+            {
+                return true;
+            }
+            if arg.starts_with('-') {
+                continue;
+            }
+        }
+        if arg.starts_with('+') {
+            return true;
+        }
+    }
+    false
+}
+
+fn destructive_rm_args(root: &Path, args: &[String]) -> Option<String> {
+    let mut recursive = false;
+    let mut force = false;
+    let mut end_of_opts = false;
+    let mut targets = Vec::new();
+    for arg in args {
+        if !end_of_opts {
+            if arg == "--" {
+                end_of_opts = true;
+                continue;
+            }
+            if arg == "--recursive" {
+                recursive = true;
+                continue;
+            }
+            if arg == "--force" {
+                force = true;
+                continue;
+            }
+            if arg.starts_with('-') && !arg.starts_with("--") {
+                let flags = &arg[1..];
+                if flags.contains('r') || flags.contains('R') {
+                    recursive = true;
+                }
+                if flags.contains('f') {
+                    force = true;
+                }
+                continue;
+            }
+            if arg.starts_with('-') {
+                continue;
+            }
+        }
+        targets.push(arg.as_str());
+    }
+    if !(recursive && force) {
+        return None;
+    }
+    let root_norm = normalize_path_str(&root.to_string_lossy());
+    let root_canon = fs::canonicalize(root)
+        .ok()
+        .map(|p| normalize_path_str(&p.to_string_lossy()));
+    for target in targets {
+        let cleaned = target.trim_end_matches(['/', '\\']);
+        if cleaned == "." {
+            return Some("tinydiff: destructive guard blocked `rm -rf .`".to_string());
+        }
+        let target_norm = normalize_path_str(cleaned);
+        if target_norm == root_norm
+            || root_canon
+                .as_ref()
+                .is_some_and(|canon| canon == &target_norm)
+        {
+            return Some(format!(
+                "tinydiff: destructive guard blocked `rm -rf {target}`"
+            ));
+        }
+    }
+    None
+}
+
+fn normalize_path_str(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches(r"\\?\")
+        .trim_end_matches(['/', '\\'])
+        .replace('\\', "/");
+    if cfg!(windows) {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
