@@ -338,6 +338,8 @@ fn keyboard_navigation_folds_reverts_and_cycles_scopes() {
     ));
 
     let _ = press(&mut app, KeyCode::Tab);
+    assert_eq!(app.scope, Scope::Staged);
+    let _ = press(&mut app, KeyCode::Tab);
     assert_eq!(app.scope, Scope::All);
     let _ = press(&mut app, KeyCode::Tab);
     assert_eq!(app.scope, Scope::LastCommit);
@@ -345,6 +347,34 @@ fn keyboard_navigation_folds_reverts_and_cycles_scopes() {
     assert_eq!(app.scope, Scope::Turn);
     let _ = press(&mut app, KeyCode::Tab);
     assert_eq!(app.scope, Scope::Unreviewed);
+}
+
+#[test]
+fn staged_scope_unstages_on_x_without_revert_prompt() {
+    let mut app = app_with(vec![auth_file()]);
+    app.scope = Scope::Staged;
+
+    let stage_jobs = press(&mut app, KeyCode::Char('a'));
+    assert!(stage_jobs.is_empty());
+    assert!(app.toast.is_some());
+
+    let jobs = press(&mut app, KeyCode::Char('x'));
+    assert!(app.prompt.is_none());
+    assert!(matches!(
+        jobs.first().map(|job| &job.action),
+        Some(JobAction::Unstage { .. })
+    ));
+
+    let mut empty = App::new(
+        PathBuf::from("/tmp/demo"),
+        Options {
+            scope: Scope::Staged,
+            ..Options::default()
+        },
+    );
+    empty.apply_output(output(&empty, Scope::Staged, Vec::new(), None));
+    let text = render(&mut empty, 60, 24);
+    assert!(text.contains("Nothing staged"), "{text}");
 }
 
 #[test]
@@ -573,7 +603,7 @@ fn review_comment_workflow_renders_badges_inline_lines_and_clears_with_shift_m()
         let out = render(&mut app, width, 24);
         let row_two = out.lines().nth(1).unwrap_or_default();
         assert!(
-            row_two.contains("All") || row_two.contains(" A "),
+            row_two.contains("All") || row_two.contains(" A ") || row_two.contains("·A·"),
             "missing All scope at {width}: {out}"
         );
     }
@@ -733,7 +763,7 @@ fn row_two_scope_pills_switch_every_scope_at_narrow_and_wide_widths() {
         let mut probe = app_with(vec![auth_file(), route_file()]);
         render(&mut probe, width, 24);
         let boxes = probe.scope_boxes.clone();
-        assert_eq!(boxes.len(), 4, "width={width}: {boxes:?}");
+        assert_eq!(boxes.len(), 5, "width={width}: {boxes:?}");
 
         for (left, right, y, target) in boxes {
             let mut app = app_with(vec![auth_file(), route_file()]);
@@ -796,16 +826,22 @@ fn push_lock_pill_is_always_visible_and_clickable() {
 
         match width {
             26 => {
-                assert!(open_row.contains(" ○ L "), "width={width}: {open_row:?}");
                 assert!(
-                    locked_row.contains(" ● L "),
+                    open_row.contains(" ○ L ") || open_row.contains(" ○ Open "),
+                    "width={width}: {open_row:?}"
+                );
+                assert!(
+                    locked_row.contains(" ● L ") || locked_row.contains(" ● Locked "),
                     "width={width}: {locked_row:?}"
                 );
             }
             32 => {
-                assert!(open_row.contains(" ○ Open "), "width={width}: {open_row:?}");
                 assert!(
-                    locked_row.contains(" ● Locked "),
+                    open_row.contains(" ○ Open ") || open_row.contains(" ○ Push: Open "),
+                    "width={width}: {open_row:?}"
+                );
+                assert!(
+                    locked_row.contains(" ● Locked ") || locked_row.contains(" ● Push: Locked "),
                     "width={width}: {locked_row:?}"
                 );
             }

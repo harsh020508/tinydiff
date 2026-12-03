@@ -16,7 +16,7 @@ use ratatui::DefaultTerminal;
 
 use crate::app::App;
 use crate::git::{FileChange, PushTarget, Repo, Scope};
-use crate::patch::{revert_hunk, stage_hunk, undo_last, UndoStack};
+use crate::patch::{revert_hunk, stage_hunk, undo_last, unstage_hunk, UndoStack};
 use crate::ui;
 use crate::watcher::{self, FocusWatch};
 
@@ -62,6 +62,10 @@ pub struct Job {
 pub enum JobAction {
     Refresh,
     Stage {
+        change: Box<FileChange>,
+        hunk: usize,
+    },
+    Unstage {
         change: Box<FileChange>,
         hunk: usize,
     },
@@ -274,6 +278,16 @@ fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>) {
                 Ok(applied) => {
                     message = Some(format!(
                         "staged hunk {} · {}",
+                        applied.hunk_index + 1,
+                        applied.path
+                    ));
+                }
+                Err(err) => error = Some(err.to_string()),
+            },
+            JobAction::Unstage { change, hunk } => match unstage_hunk(&repository, change, *hunk) {
+                Ok(applied) => {
+                    message = Some(format!(
+                        "unstaged hunk {} · {}",
                         applied.hunk_index + 1,
                         applied.path
                     ));

@@ -23,11 +23,13 @@ const CONTEXT_LINES: &str = "2";
 /// Untracked files are capped at this many lines (`note: truncated`).
 pub const UNTRACKED_LINE_CAP: usize = 2000;
 
-/// The four review scopes cycled with `Tab`.
+/// The five review scopes cycled with `Tab`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Scope {
     /// Unstaged worktree changes plus untracked files.
     Unreviewed,
+    /// Staged index changes (`git diff --cached`).
+    Staged,
     /// All changes relative to `HEAD` (staged + unstaged).
     All,
     /// The last commit (`HEAD~1..HEAD`, or the root commit itself).
@@ -38,9 +40,10 @@ pub enum Scope {
 
 impl Scope {
     /// Scopes in the order `Tab` cycles them.
-    pub const CYCLE: [Scope; 4] = [
+    pub const CYCLE: [Scope; 5] = [
         Scope::Turn,
         Scope::Unreviewed,
+        Scope::Staged,
         Scope::All,
         Scope::LastCommit,
     ];
@@ -49,6 +52,7 @@ impl Scope {
     pub const fn label(self) -> &'static str {
         match self {
             Scope::Unreviewed => "Unreviewed",
+            Scope::Staged => "Staged",
             Scope::All => "All (HEAD)",
             Scope::LastCommit => "Last Commit",
             Scope::Turn => "Turn",
@@ -59,7 +63,8 @@ impl Scope {
     pub const fn next_scope(self) -> Scope {
         match self {
             Scope::Turn => Scope::Unreviewed,
-            Scope::Unreviewed => Scope::All,
+            Scope::Unreviewed => Scope::Staged,
+            Scope::Staged => Scope::All,
             Scope::All => Scope::LastCommit,
             Scope::LastCommit => Scope::Turn,
         }
@@ -679,6 +684,8 @@ impl Repo {
         let mut changes = match scope {
             // Unstaged worktree changes only; untracked listed separately.
             Scope::Unreviewed => self.diff(None, None, false)?,
+            // Staged changes in the index relative to HEAD (or empty tree).
+            Scope::Staged => self.diff_cached()?,
             // Staged + unstaged vs `HEAD`; empty tree when `HEAD` is unborn.
             Scope::All => {
                 let base = if head.is_some() { "HEAD" } else { EMPTY_TREE };
@@ -768,12 +775,27 @@ impl Repo {
         Ok(changes)
     }
 
+    fn diff_cached(&self) -> Result<Vec<FileChange>, GitError> {
+        self.run_diff(&["--cached"])
+    }
+
     fn diff(
         &self,
         from: Option<&str>,
         to: Option<&str>,
         _staged_too: bool,
     ) -> Result<Vec<FileChange>, GitError> {
+        let mut extra = Vec::new();
+        if let Some(base) = from {
+            extra.push(base);
+        }
+        if let Some(to) = to {
+            extra.push(to);
+        }
+        self.run_diff(&extra)
+    }
+
+    fn run_diff(&self, extra_args: &[&str]) -> Result<Vec<FileChange>, GitError> {
         let mut owned: Vec<String> = vec![
             "diff".to_string(),
             "--no-color".to_string(),
@@ -786,12 +808,7 @@ impl Repo {
                 .map(|option| (*option).to_string()),
         );
         owned.push(format!("-U{CONTEXT_LINES}"));
-        if let Some(base) = from {
-            owned.push(base.to_string());
-        }
-        if let Some(to) = to {
-            owned.push(to.to_string());
-        }
+        owned.extend(extra_args.iter().map(|arg| (*arg).to_string()));
         let args: Vec<&str> = owned.iter().map(String::as_str).collect();
         let output = self.command(&args).output().map_err(GitError::Spawn)?;
         if !output.status.success() {
