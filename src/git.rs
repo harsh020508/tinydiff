@@ -675,22 +675,22 @@ impl Repo {
 
     /// Changed files + hunks for `scope`.
     pub fn changes(&self, scope: Scope) -> Result<Vec<FileChange>, GitError> {
+        let head = self.head_oid()?;
         let mut changes = match scope {
             // Unstaged worktree changes only; untracked listed separately.
             Scope::Unreviewed => self.diff(None, None, false)?,
             // Staged + unstaged vs `HEAD`; empty tree when `HEAD` is unborn.
             Scope::All => {
-                let base = if self.head_oid().ok().flatten().is_some() {
-                    "HEAD"
-                } else {
-                    EMPTY_TREE
-                };
+                let base = if head.is_some() { "HEAD" } else { EMPTY_TREE };
                 self.diff(Some(base), None, true)?
             }
             Scope::LastCommit => self.last_commit()?,
             Scope::Turn => self.turn_changes()?,
         };
-        if scope == Scope::Unreviewed {
+        // `All` diffs against the empty tree on an unborn `HEAD`, which only
+        // lists tracked files: add the untracked ones so a fresh repository
+        // is not blank in that scope on day one.
+        if scope == Scope::Unreviewed || (scope == Scope::All && head.is_none()) {
             changes.extend(self.untracked()?);
         }
         if scope == Scope::Turn {

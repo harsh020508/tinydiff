@@ -6,6 +6,8 @@ All notable changes to `tinydiff` will be documented in this file.
 
 ### Fixed
 
+- `All (HEAD)` lists untracked files in a repository without commits, so a
+  fresh repo is no longer blank in that scope on its first day (B4).
 - Quitting, panicking and killing the rail now share one terminal-restore
   function that disables focus reporting and mouse capture, and SIGTERM/SIGHUP
   stop the rail instead of leaving its pane tracking the mouse (B5).
