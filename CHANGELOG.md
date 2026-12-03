@@ -45,6 +45,9 @@ All notable changes to `tinydiff` will be documented in this file.
 - CI gains a `lint` job that runs `cargo audit`, `cargo deny check` against a
   reviewed `deny.toml`, `actionlint` and `shellcheck` on the workflows and
   installer scripts.
+- Every workflow action is pinned to a full commit SHA with its release tag in
+  a trailing comment, so a moved tag cannot change what runs while Dependabot
+  still opens the bump pull requests.
 
 ## [0.1.0] - 2026-11-29
 
