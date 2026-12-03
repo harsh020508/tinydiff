@@ -1229,7 +1229,10 @@ pub fn run_doctor(ctx: &AdapterContext, env: &EnvSnapshot, cwd: &Path) -> Doctor
         ));
     }
 
-    match std::process::Command::new("git").arg("--version").output() {
+    match crate::gitcmd::command(std::path::Path::new("."))
+        .arg("--version")
+        .output()
+    {
         Ok(output) if output.status.success() => {
             let version = String::from_utf8_lossy(&output.stdout)
                 .lines()

@@ -23,7 +23,6 @@ use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -131,13 +130,8 @@ impl From<io::Error> for PushLockError {
 }
 
 fn git_output(root: &Path, args: &[&str]) -> Result<String, PushLockError> {
-    let output = Command::new("git")
-        .current_dir(root)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .arg("-c")
-        .arg("core.quotepath=false")
+    let output = crate::gitcmd::command(root)
         .args(args)
-        .stdin(Stdio::null())
         .output()
         .map_err(PushLockError::Spawn)?;
     if !output.status.success() {
@@ -1209,11 +1203,8 @@ pub fn contains_push_command(command: &str) -> bool {
 
 /// Read the repository's configured git aliases (`alias.<name>`).
 pub fn git_aliases(root: &Path) -> Vec<(String, String)> {
-    let Ok(output) = Command::new("git")
-        .current_dir(root)
+    let Ok(output) = crate::gitcmd::command(root)
         .args(["config", "--get-regexp", "^alias\\."])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
         .output()
     else {
         return Vec::new();

@@ -334,6 +334,7 @@ fn file(path: &str, status: FileStatus, hunk: Hunk) -> FileChange {
         ],
         hunks: vec![hunk],
         note: None,
+        non_utf8: false,
     }
 }
 
