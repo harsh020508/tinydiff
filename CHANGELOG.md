@@ -52,6 +52,9 @@ All notable changes to `tinydiff` will be documented in this file.
 
 ### Changed
 
+- The release workflow now regenerates the Homebrew formula from the
+  published checksums and commits it to the tap, skipping with a warning
+  when `HOMEBREW_TAP_TOKEN` is absent (D2).
 - Every `git` invocation goes through one shared command builder, which sets
   `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`, `core.quotepath=false` and
   `LC_ALL=C`, so background reads no longer take the agent's index lock and
