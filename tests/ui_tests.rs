@@ -1090,3 +1090,43 @@ fn hunk_file_note_navigation_and_slash_filter() {
     press(&mut app, KeyCode::Esc);
     assert!(app.search_query.is_none());
 }
+
+#[test]
+fn reviewed_marks_persist_across_restarts_and_dim_rows() {
+    let fixture = support::repo("ui-reviewed");
+    support::write(fixture.path(), "a.txt", "one\ntwo\n");
+    support::write(fixture.path(), "b.txt", "alpha\nbeta\n");
+    support::commit_all(fixture.path(), "base");
+    support::write(fixture.path(), "a.txt", "one\nTWO\n");
+    support::write(fixture.path(), "b.txt", "alpha\nBETA\n");
+
+    let repo = tinydiff::git::Repo::open(fixture.path()).expect("open");
+    let changes = repo.changes(Scope::Unreviewed).expect("scan");
+    assert_eq!(changes.len(), 2);
+
+    let mut app = App::new(fixture.path().to_path_buf(), Options::default());
+    app.apply_output(output(&app, Scope::Unreviewed, changes.clone(), None));
+    assert!(!app.is_hunk_reviewed(0, 0));
+
+    // Mark file 0 hunk 0 reviewed with `r`.
+    press(&mut app, KeyCode::Char('r'));
+    assert!(app.is_hunk_reviewed(0, 0));
+    assert!(app.is_file_reviewed(0));
+    assert!(!app.is_file_reviewed(1));
+
+    // `U` jumps to the next unreviewed file (file 1).
+    press(&mut app, KeyCode::Char('U'));
+    assert_eq!(app.selected_row(), Some(Row::File { file: 1 }));
+
+    // Fresh App instance reloads the persisted reviewed mark from `<git_dir>/tinydiff/reviewed`.
+    let mut restarted = App::new(fixture.path().to_path_buf(), Options::default());
+    restarted.apply_output(output(&restarted, Scope::Unreviewed, changes, None));
+    assert!(restarted.is_hunk_reviewed(0, 0));
+    assert!(!restarted.is_hunk_reviewed(1, 0));
+
+    // Toggle off with `r` persists removal too.
+    press(&mut restarted, KeyCode::Char('r'));
+    assert!(!restarted.is_hunk_reviewed(0, 0));
+    let restarted_again = App::new(fixture.path().to_path_buf(), Options::default());
+    assert!(restarted_again.reviewed.is_empty());
+}

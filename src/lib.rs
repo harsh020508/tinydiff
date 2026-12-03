@@ -36,6 +36,7 @@ pub mod launcher;
 pub mod patch;
 pub mod push_lock;
 pub mod review;
+pub mod reviewed;
 pub mod session;
 pub mod signal;
 pub mod terminal_colors;

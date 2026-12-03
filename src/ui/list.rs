@@ -163,19 +163,25 @@ fn file_line(app: &App, theme: &Theme, file: usize, selected: bool, width: u16) 
 
     let inner = inner_width(width);
     let (directory, name) = split_path(&change.path);
-    let name_style = if app.is_flashing(&change.path) {
+    let reviewed = app.is_file_reviewed(file);
+    let mut name_style = if app.is_flashing(&change.path) {
         Style::default()
             .fg(theme.accent)
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(theme.text).add_modifier(Modifier::BOLD)
     };
-    let dir_style = Style::default().fg(theme.text_muted);
-    let marker = Style::default().fg(if selected {
+    let mut dir_style = Style::default().fg(theme.text_muted);
+    let mut marker = Style::default().fg(if selected {
         theme.accent
     } else {
         theme.text_muted
     });
+    if reviewed {
+        name_style = name_style.add_modifier(Modifier::DIM);
+        dir_style = dir_style.add_modifier(Modifier::DIM);
+        marker = marker.add_modifier(Modifier::DIM);
+    }
 
     let marker_text = if expanded { "▾ " } else { "▸ " };
     let note_count = app.review_queue.count_for_file(&app.root, &change.path);
@@ -361,28 +367,30 @@ fn diff_spans(
         LineKind::Context => theme.text_muted,
     };
 
+    let hunk_reviewed = app.is_hunk_reviewed(file, hunk_index);
     let mut spans = Vec::with_capacity(4 + capacity / 4);
     if segment == 0 {
         // Thin `▎` gutter accent + right-aligned muted line number.
-        spans.push(Span::styled(
-            "▎",
-            Style::default().fg(theme.accent).bg(base_bg),
-        ));
-        spans.push(Span::styled(
-            format!("{number:>gutter$} "),
-            Style::default()
-                .fg(if selected {
-                    theme.text
-                } else {
-                    theme.text_muted
-                })
-                .bg(base_bg),
-        ));
+        let mut gutter_style = Style::default().fg(theme.accent).bg(base_bg);
+        let mut num_style = Style::default()
+            .fg(if selected {
+                theme.text
+            } else {
+                theme.text_muted
+            })
+            .bg(base_bg);
         let mut sign_style = Style::default().fg(sign_color).bg(base_bg);
         if base_bg == Color::Reset && line.kind != LineKind::Context && theme.added != Color::Reset
         {
             sign_style = sign_style.add_modifier(Modifier::REVERSED | Modifier::BOLD);
         }
+        if hunk_reviewed {
+            gutter_style = gutter_style.add_modifier(Modifier::DIM);
+            num_style = num_style.add_modifier(Modifier::DIM);
+            sign_style = sign_style.add_modifier(Modifier::DIM);
+        }
+        spans.push(Span::styled("▎", gutter_style));
+        spans.push(Span::styled(format!("{number:>gutter$} "), num_style));
         spans.push(Span::styled(sign.to_string(), sign_style));
         spans.push(Span::styled(" ", Style::default().bg(base_bg)));
     } else {
@@ -451,6 +459,9 @@ fn diff_spans(
         let mut style = Style::default().fg(foreground).bg(base_bg);
         if changed[index] {
             style = style.bg(word_bg).add_modifier(Modifier::BOLD);
+        }
+        if hunk_reviewed {
+            style = style.add_modifier(Modifier::DIM);
         }
         let character = if ellipsis && index + 1 == end {
             '…'

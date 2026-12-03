@@ -251,6 +251,7 @@ pub struct App {
     pub staged_unignored_env_paths: Vec<String>,
     pub turn_rollback_stack: Vec<crate::checkpoint::Checkpoint>,
     pub review_queue: crate::review::ReviewQueue,
+    pub reviewed: crate::reviewed::ReviewedStore,
     pub quit: bool,
     pub dirty: bool,
     pub pulse: bool,
@@ -291,6 +292,7 @@ impl App {
         let push_locked = crate::push_lock::is_push_locked(&root);
         let hooks_path_custom = crate::push_lock::uses_custom_hooks_path(&root);
         let hook_unsupported = crate::push_lock::has_unsupported_hook(&root);
+        let reviewed = crate::reviewed::ReviewedStore::load(&root);
         // Pairing precedence: explicit `--agent`, the launcher's env var, then
         // this window's `focus.json`. Without one of these the rail resolved
         // the `shell` palette and watched no agent config at all, which is why
@@ -372,6 +374,7 @@ impl App {
             staged_unignored_env_paths: Vec::new(),
             turn_rollback_stack: Vec::new(),
             review_queue: crate::review::ReviewQueue::new(),
+            reviewed,
             quit: false,
             dirty: true,
             pulse: false,
@@ -1016,6 +1019,8 @@ impl App {
             KeyCode::Char('p') => self.jump_hunk(-1),
             KeyCode::Char('f') => self.jump_file(1),
             KeyCode::Char('F') => self.jump_file(-1),
+            KeyCode::Char('U') => self.jump_next_unreviewed_file(),
+            KeyCode::Char('r') => self.toggle_reviewed(),
             KeyCode::Char('@') => self.jump_to_noted_hunk(),
             KeyCode::Char('/') => {
                 self.prompt = Some(Prompt {
@@ -1235,6 +1240,86 @@ impl App {
             }
         }
         self.toast("No review notes in this scope", false);
+    }
+
+    pub fn is_hunk_reviewed(&self, file: usize, hunk: usize) -> bool {
+        let Some(change) = self.files.get(file) else {
+            return false;
+        };
+        let Some(hunk_data) = change.hunks.get(hunk) else {
+            return false;
+        };
+        self.reviewed
+            .contains(&crate::reviewed::hunk_hash(&change.path, hunk_data))
+    }
+
+    pub fn is_file_reviewed(&self, file: usize) -> bool {
+        let Some(change) = self.files.get(file) else {
+            return false;
+        };
+        !change.hunks.is_empty()
+            && (0..change.hunks.len()).all(|hunk| self.is_hunk_reviewed(file, hunk))
+    }
+
+    fn toggle_reviewed(&mut self) {
+        let Some((file, hunk)) = self.hunk_at_selection() else {
+            self.toast("no hunk selected", true);
+            return;
+        };
+        let Some(change) = self.files.get(file) else {
+            return;
+        };
+        let Some(hunk_data) = change.hunks.get(hunk) else {
+            return;
+        };
+        let hash = crate::reviewed::hunk_hash(&change.path, hunk_data);
+        let marked = self.reviewed.toggle(hash);
+        if let Err(err) = self.reviewed.save(&self.root) {
+            self.toast(format!("Could not save reviewed mark: {err}"), true);
+            return;
+        }
+        self.dirty = true;
+        self.toast(
+            if marked {
+                "Marked reviewed"
+            } else {
+                "Marked unreviewed"
+            },
+            false,
+        );
+    }
+
+    fn jump_next_unreviewed_file(&mut self) {
+        let visible = self.visible_file_indices();
+        if visible.is_empty() {
+            return;
+        }
+        let cur_file = match self.selected_row() {
+            Some(Row::File { file })
+            | Some(Row::Line { file, .. })
+            | Some(Row::Note { file })
+            | Some(Row::Comment { file, .. }) => Some(file),
+            _ => None,
+        };
+        let start = cur_file
+            .and_then(|f| visible.iter().position(|&idx| idx == f))
+            .map(|pos| pos + 1)
+            .unwrap_or(0);
+        for offset in 0..visible.len() {
+            let idx = visible[(start + offset) % visible.len()];
+            if !self.is_file_reviewed(idx) {
+                if let Some(pos) = self
+                    .rows
+                    .iter()
+                    .position(|row| matches!(*row, Row::File { file } if file == idx))
+                {
+                    self.selected = pos;
+                    self.dirty = true;
+                }
+                return;
+            }
+        }
+        self.toast("All files reviewed", false);
     }
 
     fn cycle_scope(&mut self, jobs: &mut Vec<Job>) {
@@ -2301,6 +2386,7 @@ impl App {
         self.push_locked = crate::push_lock::is_push_locked(&self.root);
         self.hooks_path_custom = crate::push_lock::uses_custom_hooks_path(&self.root);
         self.hook_unsupported = crate::push_lock::has_unsupported_hook(&self.root);
+        self.reviewed = crate::reviewed::ReviewedStore::load(&self.root);
         self.staged_count = 0;
         self.unstaged_count = 0;
         self.ahead_count = 0;
