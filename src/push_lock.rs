@@ -582,13 +582,26 @@ fn command_tokens(command: &str) -> Vec<CommandToken> {
     let mut current = String::new();
     let mut quote: Option<char> = None;
     let mut escaped = false;
+    // A backslash-newline is a line continuation: the shell deletes both
+    // bytes, so `git \`+newline+`push` is the command `git push`. Dropping them
+    // here keeps the two words adjacent instead of splitting the segment.
+    let mut chars = command.chars().peekable();
     let flush = |tokens: &mut Vec<CommandToken>, current: &mut String| {
         if !current.is_empty() {
             tokens.push(CommandToken::Word(std::mem::take(current)));
         }
     };
-    for ch in command.chars() {
+    while let Some(ch) = chars.next() {
         if escaped {
+            if ch == '\n' {
+                escaped = false;
+                continue;
+            }
+            if ch == '\r' && chars.peek() == Some(&'\n') {
+                chars.next();
+                escaped = false;
+                continue;
+            }
             current.push(ch);
             escaped = false;
             continue;
@@ -737,6 +750,7 @@ fn strip_wrappers(mut words: &[String]) -> Vec<String> {
         if !is_wrapper(first) {
             return words.to_vec();
         }
+        let mut placeholder = false;
         let mut cursor = 1;
         // `env -i FOO=bar cmd`, `sudo -u root cmd`, `xargs -n 1 cmd`, ...
         while cursor < words.len() {
@@ -750,6 +764,12 @@ fn strip_wrappers(mut words: &[String]) -> Vec<String> {
                 continue;
             }
             if word.starts_with('-') {
+                // `xargs -I{} git {} origin` runs `git <line> origin`, so the
+                // `{}` that follows the wrapper's command must not look like a
+                // git subcommand.
+                if word == "-I{}" || word == "--replace={}" {
+                    placeholder = true;
+                }
                 if wrapper_value_flag(word) {
                     cursor += 2;
                 } else {
@@ -763,6 +783,17 @@ fn strip_wrappers(mut words: &[String]) -> Vec<String> {
             return Vec::new();
         }
         words = &words[cursor..];
+        if placeholder {
+            // The line `xargs` substitutes is unknowable, so a `{}` in the
+            // command position is treated like a shell expansion (`$var`).
+            let mut owned = words.to_vec();
+            for word in owned.iter_mut().skip(1) {
+                if word == "{}" {
+                    *word = "$xargs".to_string();
+                }
+            }
+            return owned;
+        }
     }
 }
 
@@ -1036,6 +1067,10 @@ fn git_args_push(args: &[String], aliases: &[(String, String)]) -> bool {
                 cursor += 1;
             }
             "--no-pager" | "--no-optional-locks" | "--paginate" => cursor += 1,
+            // `git -C dir ${IFS}push` (and an `xargs` line standing where the
+            // subcommand belongs) is whitespace or an unknowable expansion:
+            // the next word is the real verb, so keep walking.
+            _ if word == "$IFS" || word == "${IFS}" || word == "{}" => cursor += 1,
             _ if word.starts_with('-') => cursor += 1,
             // `send-pack`/`http-push` reach the same remote without running
             // `pre-push`, so the managed hook would never see them.
@@ -1092,7 +1127,7 @@ fn segment_pushes(words: &[String], aliases: &[(String, String)]) -> bool {
     };
     // `g=git; $g push` and `$(echo git) push`: the command word comes from an
     // expansion, so a following push verb is treated as a push.
-    if (first.starts_with('$') || first.contains("$("))
+    if (first.starts_with('$') || first.contains("$(") || first.contains('$'))
         && words[1..].iter().any(|word| {
             let name = basename(word);
             name.eq_ignore_ascii_case("push")
@@ -1115,6 +1150,80 @@ fn segment_pushes(words: &[String], aliases: &[(String, String)]) -> bool {
         }
     }
     false
+}
+
+/// Rewrite the shell's own separators so the tokenizer sees the real words.
+///
+/// `$IFS` is whitespace at runtime, so `git${IFS}push` would run `git push`.
+/// Splitting on it is the conservative reading (the lock should block).
+fn normalize_ifs(command: &str) -> String {
+    let mut out = command.to_string();
+    for shape in ["${IFS}", "$IFS", "${IFS//}", "${IFS%}"] {
+        if out.contains(shape) {
+            out = out.replace(shape, " ");
+        }
+    }
+    out
+}
+
+/// Substitute `name=value` assignments back into later `$name` uses.
+///
+/// `g=git; p=push; $g $p` runs `git push`, and reading the literal text alone
+/// misses it. Only simple alphanumeric values are substituted; anything with
+/// whitespace or an expansion is left for the conservative rules below.
+fn expand_assignments(command: &str) -> String {
+    let mut assignments: Vec<(String, String)> = Vec::new();
+    for word in command.split(|ch: char| ch.is_whitespace() || matches!(ch, ';' | '&' | '|')) {
+        let Some((name, value)) = word.split_once('=') else {
+            continue;
+        };
+        if !is_env_assignment(word) || name.is_empty() {
+            continue;
+        }
+        let value = value.trim_matches(|ch| ch == '"' || ch == '\'');
+        if value.is_empty()
+            || value.contains('$')
+            || value.contains('/')
+            || !value
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | ':' | '+'))
+        {
+            continue;
+        }
+        assignments.retain(|(existing, _)| existing != name);
+        assignments.push((name.to_string(), value.to_string()));
+    }
+    if assignments.is_empty() {
+        return command.to_string();
+    }
+    // Longest names first so `$GIT_DIR` is not half-replaced by `$GIT`.
+    assignments.sort_by_key(|assignment| std::cmp::Reverse(assignment.0.len()));
+    let mut out = String::with_capacity(command.len());
+    let mut rest = command;
+    'scan: while let Some(index) = rest.find('$') {
+        out.push_str(&rest[..index]);
+        let after = &rest[index + 1..];
+        for (name, value) in &assignments {
+            for candidate in [format!("{{{name}}}"), name.clone()] {
+                if after.starts_with(&candidate) {
+                    let tail = &after[candidate.len()..];
+                    let boundary = tail
+                        .chars()
+                        .next()
+                        .is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_');
+                    if boundary {
+                        out.push_str(value);
+                        rest = tail;
+                        continue 'scan;
+                    }
+                }
+            }
+        }
+        out.push('$');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Conservative raw scan: `git` (optionally `.exe`) followed by global flags
@@ -1178,11 +1287,19 @@ fn raw_push_scan(command: &str) -> bool {
 }
 
 fn contains_push_full(command: &str, aliases: &[(String, String)]) -> bool {
+    let command = expand_assignments(&normalize_ifs(command));
+    // `git$IFS` is `git ` once the shell expands it: split anywhere, even
+    // without a literal space before the expansion.
+    let spaced = command.replace("$IFS", " ").replace("${IFS}", " ");
+    let command = spaced.as_str();
     if raw_push_scan(command) {
         return true;
     }
-    // Command substitution can hide the program name (`$(echo git) push`).
-    if command.contains("$(") && command.to_ascii_lowercase().contains("push") {
+    // Command substitution can hide the program name (`$(echo git) push`), and
+    // a remaining `$` next to a push verb means an expansion the guard cannot
+    // evaluate (`git$X push`, `$g push`).
+    let lower = command.to_ascii_lowercase();
+    if (command.contains("$(") || command.contains('$')) && lower.contains("push") {
         return true;
     }
     segments(command)
