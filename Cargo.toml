@@ -26,6 +26,7 @@ exclude = [
 # clipboard, so the lean build is the honest one (see `clipboard.rs`).
 arboard = { version = "3.7", default-features = false }
 clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
 ignore = "0.4"
 notify = "8.2"
 notify-debouncer-mini = "0.7"
@@ -60,4 +61,5 @@ strip = true
 panic = "abort"
 
 [dev-dependencies]
+clap_mangen = "0.3"
 proptest = "1.12"

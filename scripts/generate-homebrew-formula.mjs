@@ -94,6 +94,8 @@ const formula = `class ${className} < Formula
 
   def install
     bin.install "tinydiff"
+    generate_completions_from_executable(bin/"tinydiff", "completions")
+    man1.install "tinydiff.1" if File.exist?("tinydiff.1")
   end
 
   test do

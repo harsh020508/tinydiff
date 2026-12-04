@@ -141,6 +141,11 @@ jobs:
         shell: bash
         run: ${{ matrix.tool }} build --release --target ${{ matrix.target }}
 
+      - name: Generate man page
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: cargo run --example gen-man --locked > "target/${{ matrix.target }}/release/tinydiff.1"
+
       - name: Package (unix)
         if: matrix.archive == 'tar.gz'
         shell: bash
@@ -148,7 +153,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           target="${{ matrix.target }}"
-          tar -czf "dist/tinydiff-$target.tar.gz" -C "target/$target/release" tinydiff
+          tar -czf "dist/tinydiff-$target.tar.gz" -C "target/$target/release" tinydiff tinydiff.1
           cd dist
           sha256sum "tinydiff-$target.tar.gz" > "tinydiff-$target.tar.gz.sha256"
 
