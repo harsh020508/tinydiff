@@ -43,6 +43,9 @@ All notable changes to `tinydiff` will be documented in this file.
   single-purpose submodules with zero behavior change (R1).
 - The MSRV job also checks the `x86_64-pc-windows-msvc` target, so a
   Windows-only dependency cannot silently raise the floor (DEP4).
+- A scheduled `agent-drift` workflow installs the latest npm-distributed agent
+  CLIs, previews their hooks with `setup --dry-run` and runs `doctor`, opening
+  or updating an issue when a vendor changes its schema (S6).
 ### Fixed
 
 - `tinydiff setup --dry-run` mirrors only the agent config paths instead of the
