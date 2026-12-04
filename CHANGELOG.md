@@ -41,6 +41,11 @@ All notable changes to `tinydiff` will be documented in this file.
 
 - Split large source modules (`push_lock`, `launcher`, `git`, `app`) into
   single-purpose submodules with zero behavior change (R1).
+### Fixed
+
+- `tinydiff setup --dry-run` mirrors only the agent config paths instead of the
+  whole home directory, so the preview stays instant on machines with large
+  `Downloads` or `Documents` trees.
 
 ## [0.1.1] - 2026-12-03
 
