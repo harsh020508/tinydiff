@@ -14,88 +14,22 @@ use std::process::{Command, Stdio};
 
 use crate::session::{EnvSnapshot, WT_WINDOW_ENV};
 
-/// Fixed repo directory for `tinydiff <agent>`, used when the command is run
-/// from a normal terminal outside the project. Only an existing absolute
-/// directory is honoured: the installers use the same variable for an
-/// `owner/repo` fork override.
-pub const REPO_ENV: &str = "TINYDIFF_REPO";
+mod detect;
+mod kitty;
+mod shim;
+mod tmux;
+mod wezterm;
+mod windows;
+mod zellij;
 
-/// Choose the directory a shorthand launch should open.
-pub fn launch_dir(env: &EnvSnapshot, current: &Path) -> PathBuf {
-    env.get(REPO_ENV)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute() && path.is_dir())
-        .unwrap_or_else(|| current.to_path_buf())
-}
+pub use detect::{detect, launch_dir, TerminalKind, REPO_ENV};
+pub use kitty::check_kitty_remote;
+pub use shim::{install_git_shim, PathShim};
+pub use tmux::parse_tmux_target_pane;
+pub use wezterm::{parse_wezterm_direction_pane, parse_wezterm_list_pane};
+pub use windows::powershell_command;
 
-/// Terminal or multiplexer the rail was launched from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TerminalKind {
-    Tmux,
-    WindowsTerminal {
-        wsl: bool,
-    },
-    WezTerm,
-    Zellij,
-    Kitty,
-    ITerm2,
-    VsCode,
-    Ghostty,
-    AppleTerminal,
-    Alacritty,
-    /// Plain TTYs: focus IPC still works for a manual split.
-    Unsupported,
-}
-
-impl TerminalKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            TerminalKind::Tmux => "tmux",
-            TerminalKind::WindowsTerminal { wsl: false } => "Windows Terminal",
-            TerminalKind::WindowsTerminal { wsl: true } => "Windows Terminal (WSL)",
-            TerminalKind::WezTerm => "WezTerm",
-            TerminalKind::Zellij => "Zellij",
-            TerminalKind::Kitty => "Kitty",
-            TerminalKind::ITerm2 => "iTerm2",
-            TerminalKind::VsCode => "VS Code / Cursor",
-            TerminalKind::Ghostty => "Ghostty",
-            TerminalKind::AppleTerminal => "Apple Terminal",
-            TerminalKind::Alacritty => "Alacritty",
-            TerminalKind::Unsupported => "plain TTY",
-        }
-    }
-
-    pub fn supports_split(self) -> bool {
-        matches!(
-            self,
-            TerminalKind::Tmux
-                | TerminalKind::WindowsTerminal { .. }
-                | TerminalKind::WezTerm
-                | TerminalKind::Zellij
-                | TerminalKind::Kitty
-                | TerminalKind::ITerm2
-        )
-    }
-
-    pub fn manual_hint(self) -> &'static str {
-        match self {
-            TerminalKind::VsCode => {
-                "split the integrated terminal (`Ctrl+Shift+5` / `Cmd+\\`) and run `tinydiff --follow`"
-            }
-            TerminalKind::Ghostty => {
-                "open a right split (`Cmd+D` / `Ctrl+Shift+O`) and run `tinydiff --follow`"
-            }
-            TerminalKind::AppleTerminal => {
-                "open a side window/tab and run `tinydiff --follow`"
-            }
-            TerminalKind::Alacritty => {
-                "open a second Alacritty window (or run inside tmux/zellij) with `tinydiff --follow`"
-            }
-            _ => "open a side pane and run `tinydiff --follow`",
-        }
-    }
-}
+use shim::{sh_join, shell_quote};
 
 /// Fully resolved invocation for one split command.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,49 +46,6 @@ pub struct LaunchOutcome {
     pub terminal: TerminalKind,
     pub spawned: bool,
     pub error: Option<String>,
-}
-
-pub fn detect(env: &EnvSnapshot) -> TerminalKind {
-    if env.get("TMUX").is_some_and(|value| !value.is_empty()) {
-        return TerminalKind::Tmux;
-    }
-    if env.get("WT_SESSION").is_some_and(|value| !value.is_empty()) {
-        return TerminalKind::WindowsTerminal {
-            wsl: env.get("WSL_DISTRO_NAME").is_some(),
-        };
-    }
-    if env.get("WEZTERM_PANE").is_some() || env.get("WEZTERM_UNIX_SOCKET").is_some() {
-        return TerminalKind::WezTerm;
-    }
-    if env.get("ZELLIJ").is_some() || env.get("ZELLIJ_SESSION_NAME").is_some() {
-        return TerminalKind::Zellij;
-    }
-    if env.get("KITTY_WINDOW_ID").is_some() {
-        return TerminalKind::Kitty;
-    }
-    let term_program = env.get("TERM_PROGRAM").unwrap_or_default();
-    if term_program == "iTerm.app" || env.get("ITERM_SESSION_ID").is_some_and(|v| !v.is_empty()) {
-        return TerminalKind::ITerm2;
-    }
-    if term_program == "vscode" {
-        return TerminalKind::VsCode;
-    }
-    if term_program == "ghostty"
-        || env
-            .get("GHOSTTY_RESOURCES_DIR")
-            .is_some_and(|v| !v.is_empty())
-    {
-        return TerminalKind::Ghostty;
-    }
-    if term_program == "Apple_Terminal" {
-        return TerminalKind::AppleTerminal;
-    }
-    if env.get("ALACRITTY_SOCKET").is_some_and(|v| !v.is_empty())
-        || env.get("TERM").is_some_and(|v| v == "alacritty")
-    {
-        return TerminalKind::Alacritty;
-    }
-    TerminalKind::Unsupported
 }
 
 fn window_args(window_key: &str) -> [String; 2] {
@@ -197,126 +88,16 @@ pub fn split_plan_with_window_id(
     let bin = exe.to_string_lossy().into_owned();
     let cwd = repo.to_string_lossy().into_owned();
     let key = shell_quote(window_key);
-    let wt_window = window_id.unwrap_or("0").to_string();
+    let wt_window = window_id.unwrap_or("0");
 
     let (program, args): (String, Vec<String>) = match terminal {
-        TerminalKind::Tmux => {
-            let agent_flag = agent
-                .map(|id| format!(" --agent {}", shell_quote(id)))
-                .unwrap_or_default();
-            (
-                "tmux".to_string(),
-                vec![
-                    "split-window".to_string(),
-                    "-h".to_string(),
-                    "-l".to_string(),
-                    "38".to_string(),
-                    "-d".to_string(),
-                    "-c".to_string(),
-                    cwd.clone(),
-                    format!(
-                        "{} --follow --window-key {}{}",
-                        shell_quote(&bin),
-                        key,
-                        agent_flag
-                    ),
-                ],
-            )
+        TerminalKind::Tmux => tmux::split_args(&bin, &cwd, window_key, agent),
+        TerminalKind::WindowsTerminal { wsl } => {
+            windows::split_args(wsl, wt_window, &bin, &cwd, rail_args(window_key, agent))
         }
-        TerminalKind::WindowsTerminal { wsl: false } => {
-            let mut args = vec![
-                "-w".to_string(),
-                wt_window.clone(),
-                "split-pane".to_string(),
-                "-V".to_string(),
-                "-s".to_string(),
-                "0.26".to_string(),
-                "-d".to_string(),
-                cwd.clone(),
-                // `--` is wt's positional mark: it ends wt's own option parsing,
-                // so `--follow` and `--window-key` reach tinydiff instead of
-                // being rejected as unknown wt options.
-                "--".to_string(),
-                bin.clone(),
-                "--follow".to_string(),
-            ];
-            args.extend(rail_args(window_key, agent));
-            // Keep the user in the coding pane instead of the new rail.
-            args.extend([
-                ";".to_string(),
-                "move-focus".to_string(),
-                "left".to_string(),
-            ]);
-            ("wt".to_string(), args)
-        }
-        TerminalKind::WindowsTerminal { wsl: true } => {
-            let mut args = vec![
-                "/c".to_string(),
-                "wt.exe".to_string(),
-                "-w".to_string(),
-                wt_window.clone(),
-                "split-pane".to_string(),
-                "-V".to_string(),
-                "-s".to_string(),
-                "0.26".to_string(),
-                "-d".to_string(),
-                cwd.clone(),
-                "--".to_string(),
-                bin.clone(),
-                "--follow".to_string(),
-            ];
-            args.extend(rail_args(window_key, agent));
-            args.extend([
-                ";".to_string(),
-                "move-focus".to_string(),
-                "left".to_string(),
-            ]);
-            ("cmd.exe".to_string(), args)
-        }
-        TerminalKind::WezTerm => {
-            let mut args = vec![
-                "cli".to_string(),
-                "split-pane".to_string(),
-                "--right".to_string(),
-                "--percent".to_string(),
-                "25".to_string(),
-                "--cwd".to_string(),
-                cwd.clone(),
-                "--".to_string(),
-                bin.clone(),
-                "--follow".to_string(),
-            ];
-            args.extend(rail_args(window_key, agent));
-            ("wezterm".to_string(), args)
-        }
-        TerminalKind::Zellij => {
-            let mut args = vec![
-                "action".to_string(),
-                "new-pane".to_string(),
-                "-d".to_string(),
-                "right".to_string(),
-                "--name".to_string(),
-                "tinydiff".to_string(),
-                "--".to_string(),
-                bin.clone(),
-                "--follow".to_string(),
-            ];
-            args.extend(rail_args(window_key, agent));
-            ("zellij".to_string(), args)
-        }
-        TerminalKind::Kitty => {
-            let mut args = vec![
-                "@".to_string(),
-                "launch".to_string(),
-                "--location=vsplit".to_string(),
-                "--bias=25".to_string(),
-                "--keep-focus".to_string(),
-                bin.clone(),
-                "--follow".to_string(),
-            ];
-            args.extend(rail_args(window_key, agent));
-            ("kitten".to_string(), args)
-        }
+        TerminalKind::WezTerm => wezterm::split_args(&bin, &cwd, rail_args(window_key, agent)),
+        TerminalKind::Zellij => zellij::split_args(&bin, rail_args(window_key, agent)),
+        TerminalKind::Kitty => kitty::split_args(&bin, rail_args(window_key, agent)),
         TerminalKind::ITerm2 => {
             let agent_flag = agent
                 .map(|id| format!(" --agent {}", shell_quote(id)))
@@ -374,38 +155,6 @@ pub fn spawn(plan: &SplitPlan) -> io::Result<()> {
 
     command.spawn()?;
     Ok(())
-}
-
-/// Check whether Kitty remote control (`kitten @ ls`) is reachable.
-pub fn check_kitty_remote() -> Result<(), String> {
-    let mut child = Command::new("kitten")
-        .args(["@", "ls"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("cannot run `kitten`: {e}"))?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                return if status.success() {
-                    Ok(())
-                } else {
-                    Err("kitty remote control is off (`allow_remote_control`)".to_string())
-                };
-            }
-            Ok(None) => {
-                if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err("timed out querying kitty remote control".to_string());
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            Err(e) => return Err(format!("kitty remote control check failed: {e}")),
-        }
-    }
 }
 
 /// Detect the terminal and open a rail split for `repo`.
@@ -486,6 +235,7 @@ pub enum PaneResize {
 }
 
 /// Native pane-resize for `[` (narrower) / `]` (wider), `step` columns.
+/// Native pane-resize for `[` (narrower) / `]` (wider), `step` columns.
 pub fn resize_pane(terminal: TerminalKind, wider: bool, step: u16) -> PaneResize {
     let amount = step.to_string();
     let plan = |program: &str, args: Vec<String>| {
@@ -495,41 +245,10 @@ pub fn resize_pane(terminal: TerminalKind, wider: bool, step: u16) -> PaneResize
         })
     };
     match terminal {
-        TerminalKind::Tmux => plan(
-            "tmux",
-            vec![
-                "resize-pane".to_string(),
-                // Right-side rail: `-L` shrinks it, `-R` grows it.
-                if wider { "-R" } else { "-L" }.to_string(),
-                amount,
-            ],
-        ),
-        TerminalKind::WezTerm => plan(
-            "wezterm",
-            vec![
-                "cli".to_string(),
-                "adjust-pane-size".to_string(),
-                if wider { "Right" } else { "Left" }.to_string(),
-                amount,
-            ],
-        ),
-        TerminalKind::Zellij => plan(
-            "zellij",
-            vec![
-                "action".to_string(),
-                "resize".to_string(),
-                if wider { "increase" } else { "decrease" }.to_string(),
-            ],
-        ),
-        TerminalKind::Kitty => plan(
-            "kitty",
-            vec![
-                "@".to_string(),
-                "action".to_string(),
-                "resize_window".to_string(),
-                if wider { "wider" } else { "narrower" }.to_string(),
-            ],
-        ),
+        TerminalKind::Tmux => plan("tmux", tmux::resize_args(wider, amount)),
+        TerminalKind::WezTerm => plan("wezterm", wezterm::resize_args(wider, amount)),
+        TerminalKind::Zellij => plan("zellij", zellij::resize_args(wider)),
+        TerminalKind::Kitty => plan("kitty", kitty::resize_args(wider)),
         TerminalKind::WindowsTerminal { .. }
         | TerminalKind::ITerm2
         | TerminalKind::VsCode
@@ -600,98 +319,11 @@ pub enum SendOutcome {
 pub fn send_plan_for_pane(kind: &TerminalKind, target_pane: Option<&str>, text: &str) -> SendPlan {
     let payload = text.trim_end_matches(['\r', '\n']);
     match *kind {
-        TerminalKind::Tmux => {
-            let target = target_pane.unwrap_or("{left-of}").to_string();
-            SendPlan::Commands(vec![
-                SendCommand {
-                    program: "tmux".to_string(),
-                    args: vec!["load-buffer".to_string(), "-".to_string()],
-                    stdin: Some(payload.to_string()),
-                },
-                SendCommand {
-                    program: "tmux".to_string(),
-                    args: vec![
-                        "paste-buffer".to_string(),
-                        "-p".to_string(),
-                        "-t".to_string(),
-                        target,
-                    ],
-                    stdin: None,
-                },
-            ])
-        }
-        TerminalKind::WezTerm => {
-            let Some(target) = target_pane.filter(|p| !p.is_empty()) else {
-                return SendPlan::Clipboard { focus: None };
-            };
-            SendPlan::Commands(vec![SendCommand {
-                program: "wezterm".to_string(),
-                args: vec![
-                    "cli".to_string(),
-                    "send-text".to_string(),
-                    "--pane-id".to_string(),
-                    target.to_string(),
-                ],
-                stdin: Some(payload.to_string()),
-            }])
-        }
-        TerminalKind::Kitty => SendPlan::Commands(vec![SendCommand {
-            program: "kitten".to_string(),
-            args: vec![
-                "@".to_string(),
-                "send-text".to_string(),
-                "--match".to_string(),
-                "neighbor:left".to_string(),
-                "--stdin".to_string(),
-            ],
-            stdin: Some(format!("\x1b[200~{payload}\x1b[201~")),
-        }]),
-        TerminalKind::Zellij => SendPlan::Commands(vec![
-            SendCommand {
-                program: "zellij".to_string(),
-                args: vec![
-                    "action".to_string(),
-                    "move-focus".to_string(),
-                    "left".to_string(),
-                ],
-                stdin: None,
-            },
-            SendCommand {
-                program: "zellij".to_string(),
-                args: vec![
-                    "action".to_string(),
-                    "write-chars".to_string(),
-                    payload.to_string(),
-                ],
-                stdin: None,
-            },
-        ]),
-        TerminalKind::WindowsTerminal { wsl: false } => SendPlan::Clipboard {
-            focus: Some(SendCommand {
-                program: "wt".to_string(),
-                args: vec![
-                    "-w".to_string(),
-                    "0".to_string(),
-                    "move-focus".to_string(),
-                    "left".to_string(),
-                ],
-                stdin: None,
-            }),
-        },
-        TerminalKind::WindowsTerminal { wsl: true } => SendPlan::Clipboard {
-            focus: Some(SendCommand {
-                program: "cmd.exe".to_string(),
-                args: vec![
-                    "/c".to_string(),
-                    "wt.exe".to_string(),
-                    "-w".to_string(),
-                    "0".to_string(),
-                    "move-focus".to_string(),
-                    "left".to_string(),
-                ],
-                stdin: None,
-            }),
-        },
+        TerminalKind::Tmux => tmux::send_plan(target_pane, payload),
+        TerminalKind::WezTerm => wezterm::send_plan(target_pane, payload),
+        TerminalKind::Kitty => kitty::send_plan(payload),
+        TerminalKind::Zellij => zellij::send_plan(payload),
+        TerminalKind::WindowsTerminal { wsl } => windows::send_plan(wsl),
         TerminalKind::ITerm2
         | TerminalKind::VsCode
         | TerminalKind::Ghostty
@@ -699,77 +331,6 @@ pub fn send_plan_for_pane(kind: &TerminalKind, target_pane: Option<&str>, text: 
         | TerminalKind::Alacritty
         | TerminalKind::Unsupported => SendPlan::Clipboard { focus: None },
     }
-}
-
-/// Pick the sibling tmux pane from `tmux list-panes -F "#{pane_id} #{pane_active}"`.
-pub fn parse_tmux_target_pane(stdout: &str, own_pane: Option<&str>) -> Option<String> {
-    let panes: Vec<(&str, bool)> = stdout
-        .lines()
-        .filter_map(|line| {
-            let mut parts = line.split_whitespace();
-            let id = parts.next()?;
-            let active = parts.next() == Some("1");
-            Some((id, active))
-        })
-        .collect();
-
-    if let Some(own) = own_pane.filter(|p| !p.is_empty()) {
-        panes
-            .iter()
-            .find(|(id, active)| *id != own && !*active)
-            .or_else(|| panes.iter().find(|(id, _)| *id != own))
-            .map(|(id, _)| (*id).to_string())
-    } else if panes.len() > 1 {
-        panes
-            .iter()
-            .find(|(_, active)| !*active)
-            .or_else(|| panes.first())
-            .map(|(id, _)| (*id).to_string())
-    } else {
-        None
-    }
-}
-
-/// Parse `wezterm cli get-pane-direction left` output into a pane id.
-pub fn parse_wezterm_direction_pane(stdout: &str) -> Option<String> {
-    let trimmed = stdout.trim();
-    if !trimmed.is_empty() && trimmed.chars().all(|ch| ch.is_ascii_digit()) {
-        Some(trimmed.to_string())
-    } else {
-        None
-    }
-}
-
-/// Pick a sibling WezTerm pane from `wezterm cli list --format json`.
-pub fn parse_wezterm_list_pane(json: &str, own_pane: Option<&str>) -> Option<String> {
-    let items: serde_json::Value = serde_json::from_str(json).ok()?;
-    let array = items.as_array()?;
-    let own_num = own_pane.and_then(|s| s.trim().parse::<u64>().ok());
-
-    let own_tab = own_num.and_then(|own| {
-        array.iter().find_map(|entry| {
-            if entry.get("pane_id")?.as_u64()? == own {
-                entry.get("tab_id").and_then(|v| v.as_u64())
-            } else {
-                None
-            }
-        })
-    });
-
-    if let Some(tab) = own_tab {
-        if let Some(same_tab) = array.iter().find_map(|entry| {
-            let id = entry.get("pane_id")?.as_u64()?;
-            let entry_tab = entry.get("tab_id")?.as_u64()?;
-            (entry_tab == tab && Some(id) != own_num).then(|| id.to_string())
-        }) {
-            return Some(same_tab);
-        }
-    }
-
-    array.iter().find_map(|entry| {
-        let id = entry.get("pane_id")?.as_u64()?;
-        (Some(id) != own_num).then(|| id.to_string())
-    })
 }
 
 fn run_capture(program: &str, args: &[&str]) -> Option<String> {
@@ -804,32 +365,6 @@ fn run_capture(program: &str, args: &[&str]) -> Option<String> {
             Err(_) => return None,
         }
     }
-}
-
-fn discover_tmux_pane(env: &EnvSnapshot) -> Option<String> {
-    let own = env.get("TMUX_PANE");
-    if let Some(left) = run_capture(
-        "tmux",
-        &["display-message", "-p", "-t", "{left-of}", "#{pane_id}"],
-    ) {
-        let trimmed = left.trim();
-        if !trimmed.is_empty() && Some(trimmed) != own {
-            return Some(trimmed.to_string());
-        }
-    }
-    let list = run_capture("tmux", &["list-panes", "-F", "#{pane_id} #{pane_active}"])?;
-    parse_tmux_target_pane(&list, own)
-}
-
-fn discover_wezterm_pane(env: &EnvSnapshot) -> Option<String> {
-    if let Some(out) = run_capture("wezterm", &["cli", "get-pane-direction", "left"]) {
-        if let Some(id) = parse_wezterm_direction_pane(&out) {
-            return Some(id);
-        }
-    }
-    let json = run_capture("wezterm", &["cli", "list", "--format", "json"])?;
-    let own = env.get("WEZTERM_PANE");
-    parse_wezterm_list_pane(&json, own)
 }
 
 fn spawn_command_detached(step: &SendCommand) -> io::Result<()> {
@@ -908,14 +443,14 @@ pub fn send_to_agent_pane(
     env: &EnvSnapshot,
 ) -> Result<SendOutcome, String> {
     let target_pane = match *kind {
-        TerminalKind::Tmux => match discover_tmux_pane(env) {
+        TerminalKind::Tmux => match tmux::discover_tmux_pane(env) {
             Some(id) => Some(id),
             None => {
                 crate::clipboard::copy(text)?;
                 return Ok(SendOutcome::CopiedToClipboard);
             }
         },
-        TerminalKind::WezTerm => match discover_wezterm_pane(env) {
+        TerminalKind::WezTerm => match wezterm::discover_wezterm_pane(env) {
             Some(id) => Some(id),
             None => {
                 crate::clipboard::copy(text)?;
@@ -950,136 +485,6 @@ pub fn send_to_agent_pane(
             Ok(SendOutcome::CopiedToClipboard)
         }
     }
-}
-
-// ---------------------------------------------------------------------------
-// `tinydiff run -- <agent>` PATH git shim
-
-/// A temporary directory holding a `git` wrapper prepended to the child PATH.
-/// Dropping it removes the directory, so an agent never inherits stale shims.
-#[derive(Debug)]
-pub struct PathShim {
-    dir: PathBuf,
-}
-
-impl PathShim {
-    /// PATH value with the shim directory first.
-    pub fn prefixed_path(&self, current: Option<&std::ffi::OsStr>) -> std::ffi::OsString {
-        let mut paths = vec![self.dir.clone()];
-        if let Some(current) = current {
-            paths.extend(std::env::split_paths(current));
-        }
-        std::env::join_paths(paths).unwrap_or_else(|_| current.unwrap_or_default().to_os_string())
-    }
-
-    pub fn dir(&self) -> &Path {
-        &self.dir
-    }
-
-    /// Apply the shim to a child command.
-    pub fn apply(&self, command: &mut Command) {
-        let current = std::env::var_os("PATH").or_else(|| std::env::var_os("Path"));
-        command.env("PATH", self.prefixed_path(current.as_deref()));
-    }
-}
-
-impl Drop for PathShim {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-fn real_git_path() -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH").or_else(|| std::env::var_os("Path"))?;
-    let names: &[&str] = if cfg!(windows) {
-        &["git.exe", "git.cmd", "git.bat"]
-    } else {
-        &["git"]
-    };
-    std::env::split_paths(&path_var).find_map(|dir| {
-        names
-            .iter()
-            .map(|name| dir.join(name))
-            .find(|candidate| candidate.is_file())
-    })
-}
-
-/// Single-quote a value for a POSIX shell: nothing inside expands.
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
-/// Install a temp `git` shim for `tinydiff run -- <agent>`.
-///
-/// The shim asks `tinydiff guard push` about the invocation while Push Lock is
-/// ON, then delegates to the real git with its own directory removed from PATH
-/// to prevent recursion. Returns `None` when no real git is on PATH.
-#[cfg(unix)]
-pub fn install_git_shim(binary: &Path) -> Option<PathShim> {
-    let real = real_git_path()?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!("tinydiff-shim-{}-{stamp}", std::process::id()));
-    std::fs::create_dir_all(&dir).ok()?;
-    // `-- "$@"` keeps one argument per array entry, so `git -C "my dir" push`
-    // reaches the guard as a `-C` with the value `my dir` instead of a
-    // flattened string the guard would misread as `-C my dir`.
-    let script = format!(
-        "#!/bin/sh\n# tinydiff-managed git shim\n\
-         if {binary} guard push --agent shim -- \"$@\" >/dev/null 2>&1; then :; else\n\
-           {binary} guard push --agent shim -- \"$@\" >&2\n\
-           exit 1\n\
-         fi\n\
-         shim_dir=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\n\
-         PATH=$(printf '%s' \"$PATH\" | tr ':' '\\n' | grep -v -F -x \"$shim_dir\" | paste -sd ':' -)\n\
-         export PATH\n\
-         exec {real} \"$@\"\n",
-        binary = shell_quote(&binary.to_string_lossy()),
-        real = shell_quote(&real.to_string_lossy()),
-    );
-    let path = dir.join("git");
-    std::fs::write(&path, script).ok()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).ok()?;
-    }
-    Some(PathShim { dir })
-}
-
-/// Install a temp `git.cmd` shim for `tinydiff run -- <agent>` on Windows.
-#[cfg(windows)]
-pub fn install_git_shim(binary: &Path) -> Option<PathShim> {
-    let real = real_git_path()?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!("tinydiff-shim-{}-{stamp}", std::process::id()));
-    std::fs::create_dir_all(&dir).ok()?;
-    let dir_text = dir.to_string_lossy().into_owned();
-    // `%*` is the raw tail of the command line, so quotes the caller wrote
-    // survive (`-C "my dir"`); wrapping it in `--command "git %*"` would
-    // flatten them and let a path with spaces slip through.
-    let script = format!(
-        "@echo off\r\n\
-         rem tinydiff-managed git shim\r\n\
-         \"{bin}\" guard push --agent shim -- %* >nul 2>&1\r\n\
-         if errorlevel 2 (\r\n\
-           \"{bin}\" guard push --agent shim -- %* 1>&2\r\n\
-           exit /b 1\r\n\
-         )\r\n\
-         set \"PATH=%PATH:{dir};=%\"\r\n\
-         \"{real}\" %*\r\n",
-        bin = binary.display(),
-        dir = dir_text,
-        real = real.display(),
-    );
-    std::fs::write(dir.join("git.cmd"), script).ok()?;
-    std::fs::write(dir.join("git.bat"), "@echo off\r\n\"%~dp0git.cmd\" %*\r\n").ok()?;
-    Some(PathShim { dir })
 }
 
 // ---------------------------------------------------------------------------
@@ -1167,53 +572,6 @@ pub fn here_command(exe: &Path, agent_program: &str, agent_args: &[String]) -> V
     command
 }
 
-fn ps_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
-}
-
-/// PowerShell `-Command` payload for the inner command line.
-///
-/// `&` is required so a quoted executable path is invoked instead of being
-/// echoed as a string (this survives paths containing spaces). A newline
-/// separates statements: Windows Terminal parses `;` as an action separator
-/// even inside the quoted `-Command` payload, which turns the rest of the
-/// script into a bogus executable launch.
-pub fn powershell_command(
-    exe: &Path,
-    agent_program: &str,
-    agent_args: &[String],
-    window_id: Option<&str>,
-) -> String {
-    let mut parts = run_command(exe, agent_program, agent_args).into_iter();
-    let exe_part = parts.next().unwrap_or_default();
-    let rest: Vec<String> = parts.map(|part| ps_quote(&part)).collect();
-    let mut command = format!("& {}", ps_quote(&exe_part));
-    if !rest.is_empty() {
-        command.push(' ');
-        command.push_str(&rest.join(" "));
-    }
-    match window_id {
-        Some(id) => format!("$env:{WT_WINDOW_ENV}={}\n{command}", ps_quote(id)),
-        None => command,
-    }
-}
-
-fn sh_join(parts: &[String]) -> String {
-    parts
-        .iter()
-        .map(|part| shell_quote(part))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// New window running the paired agent plus its rail, or `None` when this
-/// terminal has no way to open one.
-///
-/// Windows opens a plain new Windows Terminal window and runs `tinydiff run --
-/// <agent>` inside it. The wrapped agent then splits that same window from
-/// within, exactly like the manual command:
-///
-/// `wt -d <repo> powershell -NoExit -Command "tinydiff run -- <agent>"`
 pub fn agent_window_plan_with(
     terminal: TerminalKind,
     cwd: &Path,
@@ -1222,44 +580,12 @@ pub fn agent_window_plan_with(
     agent_args: &[String],
     available: &dyn Fn(&str) -> bool,
 ) -> Option<WindowPlan> {
-    let cwd_text = cwd.to_string_lossy().into_owned();
-    let inner = here_command(exe, agent_program, agent_args);
-
     if cfg!(windows) {
-        if available("wt") {
-            let script = powershell_command(exe, agent_program, agent_args, None);
-            return Some(WindowPlan {
-                program: "wt".to_string(),
-                args: vec![
-                    "-d".to_string(),
-                    cwd_text,
-                    "powershell".to_string(),
-                    "-NoExit".to_string(),
-                    "-Command".to_string(),
-                    script,
-                ],
-                cwd: cwd.to_path_buf(),
-            });
-        }
-        if available("powershell") {
-            let script = powershell_command(exe, agent_program, agent_args, None);
-            return Some(WindowPlan {
-                program: "cmd.exe".to_string(),
-                args: vec![
-                    "/c".to_string(),
-                    "start".to_string(),
-                    "tinydiff".to_string(),
-                    "powershell".to_string(),
-                    "-NoExit".to_string(),
-                    "-Command".to_string(),
-                    script,
-                ],
-                cwd: cwd.to_path_buf(),
-            });
-        }
-        return None;
+        return windows::agent_window_plan(cwd, exe, agent_program, agent_args, available);
     }
 
+    let cwd_text = cwd.to_string_lossy().into_owned();
+    let inner = here_command(exe, agent_program, agent_args);
     let plan = |program: &str, args: Vec<String>| WindowPlan {
         program: program.to_string(),
         args,
@@ -1267,43 +593,10 @@ pub fn agent_window_plan_with(
     };
 
     match terminal {
-        TerminalKind::Tmux => Some(plan(
-            "tmux",
-            vec![
-                "new-window".to_string(),
-                "-c".to_string(),
-                cwd_text,
-                "-n".to_string(),
-                "tinydiff".to_string(),
-                sh_join(&inner),
-            ],
-        )),
-        TerminalKind::Zellij => {
-            let mut args = vec![
-                "action".to_string(),
-                "new-tab".to_string(),
-                "--cwd".to_string(),
-                cwd_text,
-                "--".to_string(),
-            ];
-            args.extend(inner);
-            Some(plan("zellij", args))
-        }
-        TerminalKind::WezTerm => {
-            let mut args = vec![
-                "start".to_string(),
-                "--cwd".to_string(),
-                cwd_text,
-                "--".to_string(),
-            ];
-            args.extend(inner);
-            Some(plan("wezterm", args))
-        }
-        TerminalKind::Kitty => {
-            let mut args = vec!["--directory".to_string(), cwd_text];
-            args.extend(inner);
-            Some(plan("kitty", args))
-        }
+        TerminalKind::Tmux => Some(plan("tmux", tmux::window_args(cwd_text, inner))),
+        TerminalKind::Zellij => Some(plan("zellij", zellij::window_args(cwd_text, inner))),
+        TerminalKind::WezTerm => Some(plan("wezterm", wezterm::window_args(cwd_text, inner))),
+        TerminalKind::Kitty => Some(plan("kitty", kitty::window_args(cwd_text, inner))),
         TerminalKind::Ghostty => {
             let mut args = vec![format!("--working-directory={cwd_text}"), "-e".to_string()];
             args.extend(inner);
