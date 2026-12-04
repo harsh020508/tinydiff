@@ -89,7 +89,16 @@ pub enum Command {
         agents: Vec<String>,
     },
     /// Validate configs, the signal contract and terminal support
-    Doctor,
+    Doctor {
+        /// Write a telemetry-free redacted diagnostic bundle file
+        #[arg(
+            long,
+            num_args = 0..=1,
+            default_missing_value = "tinydiff-doctor-bundle.txt",
+            value_name = "PATH"
+        )]
+        bundle: Option<PathBuf>,
+    },
     /// Inspect resolved theme, provenance, and watched paths
     Theme {
         /// Print agent, config source, palette, and watch list
