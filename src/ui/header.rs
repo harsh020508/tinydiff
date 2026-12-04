@@ -79,6 +79,30 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
                 ));
             }
         }
+        if app.scope == Scope::Turn {
+            if let Some(label) = app.latest_turn_label.as_deref() {
+                let short_oid = app
+                    .latest_turn_oid
+                    .as_deref()
+                    .map(|oid| oid.chars().take(7).collect::<String>())
+                    .unwrap_or_default();
+                let turn_text = if short_oid.is_empty() {
+                    format!("turn:{label}")
+                } else {
+                    format!("turn:{label}#{short_oid}")
+                };
+                let right_width: usize = right.iter().map(span_width).sum();
+                let used: usize = title.iter().map(span_width).sum();
+                let room = inner_width(width).saturating_sub(used + right_width + 1);
+                if room > 6 {
+                    title.push(Span::styled(" · ", Style::default().fg(theme.text_muted)));
+                    title.push(Span::styled(
+                        clip(&turn_text, room - 3),
+                        Style::default().fg(theme.text_muted),
+                    ));
+                }
+            }
+        }
     }
 
     lines.push(padded(&theme, title, right, width, theme.bg, false));

@@ -147,6 +147,8 @@ fn output(app: &App, scope: Scope, files: Vec<FileChange>, head: Option<&str>) -
         staged_unignored_env_paths: Vec::new(),
         open_branch_picker: false,
         prompt_carry_branch: None,
+        latest_turn_label: None,
+        latest_turn_oid: None,
     }
 }
 

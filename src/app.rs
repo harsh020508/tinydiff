@@ -98,7 +98,7 @@ pub enum PromptKind {
         hunk: usize,
     },
     ConfirmRollback {
-        short_oid: String,
+        selected: usize,
     },
     /// `g`: commit message with an offline ghost suggestion.
     CommitMessage {
@@ -254,6 +254,9 @@ pub struct App {
     pub staged_unignored_env_paths: Vec<String>,
     pub extra_env_patterns: Vec<String>,
     pub turn_rollback_stack: Vec<crate::checkpoint::Checkpoint>,
+    pub turn_checkpoints: Vec<crate::checkpoint::Checkpoint>,
+    pub latest_turn_label: Option<String>,
+    pub latest_turn_oid: Option<String>,
     pub review_queue: crate::review::ReviewQueue,
     pub reviewed: crate::reviewed::ReviewedStore,
     pub quit: bool,
@@ -378,6 +381,9 @@ impl App {
             staged_unignored_env_paths: Vec::new(),
             extra_env_patterns: options.extra_env_patterns,
             turn_rollback_stack: Vec::new(),
+            turn_checkpoints: Vec::new(),
+            latest_turn_label: None,
+            latest_turn_oid: None,
             review_queue: crate::review::ReviewQueue::new(),
             reviewed,
             quit: false,
@@ -1621,9 +1627,9 @@ impl App {
     }
 
     fn start_roll_back(&mut self) {
-        let checkpoint = match crate::checkpoint::latest_checkpoint(&self.root) {
-            Ok(Some(cp)) => cp,
-            Ok(None) => {
+        let checkpoints = match crate::checkpoint::list_checkpoints(&self.root) {
+            Ok(list) if !list.is_empty() => list,
+            Ok(_) => {
                 self.toast("No turn checkpoint to roll back to".to_string(), true);
                 return;
             }
@@ -1632,9 +1638,9 @@ impl App {
                 return;
             }
         };
-        let short = checkpoint.oid.chars().take(7).collect::<String>();
+        self.turn_checkpoints = checkpoints;
         self.prompt = Some(Prompt {
-            kind: PromptKind::ConfirmRollback { short_oid: short },
+            kind: PromptKind::ConfirmRollback { selected: 0 },
             input: String::new(),
         });
         self.dirty = true;
@@ -1654,17 +1660,20 @@ impl App {
         });
     }
 
-    fn perform_roll_back(&mut self, _short_oid: String, jobs: &mut Vec<Job>) {
-        let checkpoint = match crate::checkpoint::latest_checkpoint(&self.root) {
-            Ok(Some(cp)) => cp,
-            Ok(None) => {
-                self.toast("No turn checkpoint to roll back to".to_string(), true);
-                return;
-            }
-            Err(e) => {
-                self.toast(format!("Checkpoint error: {e}"), true);
-                return;
-            }
+    fn perform_roll_back(&mut self, selected: usize, jobs: &mut Vec<Job>) {
+        let checkpoint = match self.turn_checkpoints.get(selected).cloned() {
+            Some(cp) => cp,
+            None => match crate::checkpoint::latest_checkpoint(&self.root) {
+                Ok(Some(cp)) => cp,
+                Ok(None) => {
+                    self.toast("No turn checkpoint to roll back to".to_string(), true);
+                    return;
+                }
+                Err(e) => {
+                    self.toast(format!("Checkpoint error: {e}"), true);
+                    return;
+                }
+            },
         };
         match crate::checkpoint::rollback_to_checkpoint(&self.root, &checkpoint.oid) {
             Ok(safety_oid) => {
@@ -1736,10 +1745,30 @@ impl App {
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
                 _ => {}
             },
-            PromptKind::ConfirmRollback { ref short_oid } => match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => {
+            PromptKind::ConfirmRollback { mut selected } => match key.code {
+                KeyCode::Up | KeyCode::Char('k') => {
+                    if !self.turn_checkpoints.is_empty() {
+                        selected = (selected + self.turn_checkpoints.len() - 1)
+                            % self.turn_checkpoints.len();
+                    }
+                    prompt.kind = PromptKind::ConfirmRollback { selected };
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if !self.turn_checkpoints.is_empty() {
+                        selected = (selected + 1) % self.turn_checkpoints.len();
+                    }
+                    prompt.kind = PromptKind::ConfirmRollback { selected };
+                }
+                KeyCode::Char(ch) if ('1'..='9').contains(&ch) => {
+                    let idx = (ch as usize) - ('1' as usize);
+                    if idx < self.turn_checkpoints.len() {
+                        selected = idx;
+                    }
+                    prompt.kind = PromptKind::ConfirmRollback { selected };
+                }
+                KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => {
                     keep = false;
-                    self.perform_roll_back(short_oid.clone(), jobs);
+                    self.perform_roll_back(selected, jobs);
                 }
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
                 _ => {}
@@ -2111,6 +2140,8 @@ impl App {
         self.current_branch = output.current_branch;
         self.unignored_env_paths = output.unignored_env_paths;
         self.staged_unignored_env_paths = output.staged_unignored_env_paths;
+        self.latest_turn_label = output.latest_turn_label;
+        self.latest_turn_oid = output.latest_turn_oid;
         if let Some(error) = output.error {
             self.toast(error, true);
         } else if let Some(message) = output.message {
@@ -2400,6 +2431,9 @@ impl App {
         self.current_branch = None;
         self.unignored_env_paths.clear();
         self.staged_unignored_env_paths.clear();
+        self.turn_checkpoints.clear();
+        self.latest_turn_label = None;
+        self.latest_turn_oid = None;
         self.lock_box = None;
         self.staged_box = None;
         self.push_box = None;

@@ -117,6 +117,8 @@ pub struct JobOutput {
     pub staged_unignored_env_paths: Vec<String>,
     pub open_branch_picker: bool,
     pub prompt_carry_branch: Option<String>,
+    pub latest_turn_label: Option<String>,
+    pub latest_turn_oid: Option<String>,
 }
 
 /// Run the rail until `q`/`Ctrl+C`.
@@ -258,6 +260,8 @@ fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>, extra_env_patterns
                     staged_unignored_env_paths: Vec::new(),
                     open_branch_picker: false,
                     prompt_carry_branch: None,
+                    latest_turn_label: None,
+                    latest_turn_oid: None,
                 };
                 if events.send(Event::Job(Box::new(output))).is_err() {
                     break;
@@ -387,6 +391,13 @@ fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>, extra_env_patterns
         let staged_unignored_env_paths = repository
             .find_staged_secret_findings(extra_env_patterns)
             .unwrap_or_default();
+        let latest_turn = crate::checkpoint::latest_checkpoint(repository.root())
+            .ok()
+            .flatten();
+        let (latest_turn_label, latest_turn_oid) = match latest_turn {
+            Some(cp) => (Some(cp.label), Some(cp.oid)),
+            None => (None, None),
+        };
         let output = JobOutput {
             root: job.root,
             scope: job.scope,
@@ -412,6 +423,8 @@ fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>, extra_env_patterns
             staged_unignored_env_paths,
             open_branch_picker,
             prompt_carry_branch,
+            latest_turn_label,
+            latest_turn_oid,
         };
         if events.send(Event::Job(Box::new(output))).is_err() {
             break;
