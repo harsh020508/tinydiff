@@ -19,7 +19,7 @@ use crate::agents::SignalEvent;
         tinydiff codex\n  \
         tinydiff gemini\n\n  \
         tinydiff --here claude   split inside this terminal instead\n\n\
-        Commands: setup, open, run, doctor, theme, config, turns, completions, guard, undo, signal, uninstall"
+        Commands: setup, open, run, doctor, theme, config, turns, export, completions, guard, undo, signal, uninstall"
 )]
 pub struct Cli {
     /// Repository path (defaults to the current directory)
@@ -175,6 +175,18 @@ pub enum Command {
         #[arg(value_name = "PATH")]
         path: Option<PathBuf>,
     },
+    /// Export diffs and review metadata (`md`, `patch`, or `json`)
+    Export {
+        /// Diff scope (`turn`, `unreviewed`, `staged`, `all`, `last-commit`)
+        #[arg(long, default_value = "unreviewed", value_parser = parse_scope_arg)]
+        scope: crate::git::Scope,
+        /// Output format (`md`, `patch`, or `json`)
+        #[arg(long, value_enum, default_value_t = crate::export::ExportFormat::Md)]
+        format: crate::export::ExportFormat,
+        /// Repository path (defaults to the current directory)
+        #[arg(value_name = "PATH")]
+        path: Option<PathBuf>,
+    },
     /// Generate shell completion scripts (`bash`, `zsh`, `fish`, `powershell`, `elvish`)
     Completions {
         /// Target shell
@@ -198,5 +210,11 @@ pub enum Command {
 fn parse_event(value: &str) -> Result<SignalEvent, String> {
     SignalEvent::parse(value).ok_or_else(|| {
         format!("unknown event `{value}` (start, launch, turn-start, cwd, file, end)")
+    })
+}
+
+fn parse_scope_arg(value: &str) -> Result<crate::git::Scope, String> {
+    crate::config::parse_scope(value).ok_or_else(|| {
+        format!("unknown scope `{value}` (turn, unreviewed, staged, all, last-commit)")
     })
 }
