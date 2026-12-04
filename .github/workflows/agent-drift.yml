@@ -1,0 +1,85 @@
+name: Agent hook drift
+
+# S6: agent CLIs change their hook schemas without notice. Weekly, install each
+# npm-distributed CLI at its latest version, then check that `setup --dry-run`
+# and `doctor` still understand it. Scheduled runs are advisory: they open (or
+# update) an issue and never block a pull request.
+on:
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: agent-drift
+  cancel-in-progress: false
+
+jobs:
+  drift:
+    name: drift (${{ matrix.agent }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - agent: claude
+            package: "@anthropic-ai/claude-code"
+            binary: claude
+          - agent: codex
+            package: "@openai/codex"
+            binary: codex
+          - agent: gemini
+            package: "@google/gemini-cli"
+            binary: gemini
+          - agent: opencode
+            package: "opencode-ai"
+            binary: opencode
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build
+        run: cargo build --release --locked
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+      - name: Install the latest CLI
+        continue-on-error: true
+        run: npm install -g "${{ matrix.package }}"
+      - name: Find the CLI on PATH
+        id: binary
+        continue-on-error: true
+        run: command -v "${{ matrix.binary }}"
+      - name: Preview the hooks it would install
+        id: preview
+        continue-on-error: true
+        run: ./target/release/tinydiff setup --dry-run --agents "${{ matrix.agent }}" 2>&1 | tee "$RUNNER_TEMP/drift-${{ matrix.agent }}.txt"
+      - name: Validate the configs it discovered
+        id: doctor
+        continue-on-error: true
+        run: ./target/release/tinydiff doctor 2>&1 | tee -a "$RUNNER_TEMP/drift-${{ matrix.agent }}.txt"
+      - name: Open or update the drift issue
+        if: steps.binary.outcome == 'failure' || steps.preview.outcome == 'failure' || steps.doctor.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Agent hook drift: ${{ matrix.agent }}"
+          body="$RUNNER_TEMP/issue-${{ matrix.agent }}.md"
+          {
+            echo "The weekly drift check failed for \`${{ matrix.agent }}\` (\`${{ matrix.package }}\`)."
+            echo
+            echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo
+            echo '```'
+            tail -n 60 "$RUNNER_TEMP/drift-${{ matrix.agent }}.txt" 2>/dev/null || echo "no output captured"
+            echo '```'
+          } > "$body"
+          existing=$(gh issue list --state open --search "$title in:title" --json number --jq '.[0].number')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body-file "$body"
+          else
+            gh issue create --title "$title" --body-file "$body"
+          fi
