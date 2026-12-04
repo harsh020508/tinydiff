@@ -150,7 +150,7 @@ fn file_line(app: &App, theme: &Theme, file: usize, selected: bool, width: u16) 
     } else {
         theme.bg
     };
-    let reverse_selected = selected && bg == Color::Reset && theme.accent != Color::Reset;
+    let reverse_selected = selected && bg == Color::Reset;
     let styled = |text: String, style: Style| {
         let style = style.bg(bg);
         let style = if reverse_selected {

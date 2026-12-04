@@ -651,3 +651,119 @@ fn pane_resize_commands_per_terminal() {
         PaneResize::Unsupported
     );
 }
+
+#[test]
+fn high_contrast_and_monochrome_themes_resolve_and_live_rail_honors_no_color() {
+    use ratatui::backend::TestBackend;
+    use ratatui::style::{Color, Modifier};
+    use ratatui::Terminal;
+    use tinydiff::app::{App, Options};
+    use tinydiff::git::{DiffLine, FileChange, FileStatus, Hunk, LineKind, Scope};
+    use tinydiff::ui;
+
+    let home = temp("hc-home");
+    let repo = temp("hc-repo");
+    let env = home_env(&home, &[]);
+    let hc = theme::resolve_with_terminal(
+        Some("claude"),
+        &repo,
+        &env,
+        &tinydiff::terminal_colors::TerminalColors {
+            mode: theme::Mode::Dark,
+            bg: None,
+        },
+        Some("high-contrast"),
+    );
+    assert_eq!(hc.source, "override:high-contrast");
+    assert_eq!(hc.theme.bg, Color::Rgb(0x00, 0x00, 0x00));
+    assert_eq!(hc.theme.text, Color::Rgb(0xff, 0xff, 0xff));
+    assert_eq!(hc.unmapped, None);
+
+    let mono = theme::resolve_with_terminal(
+        Some("claude"),
+        &repo,
+        &env,
+        &tinydiff::terminal_colors::TerminalColors {
+            mode: theme::Mode::Dark,
+            bg: None,
+        },
+        Some("monochrome"),
+    );
+    assert_eq!(mono.theme, Theme::plain());
+    assert_eq!(mono.unmapped, None);
+
+    // Live rail under `NO_COLOR=1` emits only `Color::Reset` across every cell
+    // while preserving `Modifier::REVERSED` on selection/active scope.
+    let mut app = App::new(repo.clone(), Options::default());
+    let nc_env = home_env(&home, &[("NO_COLOR", "1")]);
+    app.refresh_theme_with(&nc_env);
+    assert_eq!(app.theme, Theme::plain());
+
+    app.apply_output(tinydiff::event::JobOutput {
+        root: repo.clone(),
+        scope: Scope::Unreviewed,
+        head: None,
+        changes: Ok(vec![FileChange {
+            path: "a.rs".to_string(),
+            old_path: None,
+            status: FileStatus::Modified,
+            header: vec![],
+            hunks: vec![Hunk {
+                old_start: 1,
+                old_len: 1,
+                new_start: 1,
+                new_len: 1,
+                section: String::new(),
+                lines: vec![DiffLine {
+                    kind: LineKind::Add,
+                    old_lineno: None,
+                    new_lineno: Some(1),
+                    content: "let x = 1;".to_string(),
+                    no_newline: false,
+                }],
+            }],
+            note: None,
+            non_utf8: false,
+        }]),
+        message: None,
+        error: None,
+        undo_len: 0,
+        unreviewed_dirty: false,
+        staged_count: 0,
+        unstaged_count: 1,
+        ahead_count: 0,
+        push_target: None,
+        open_push_prompt: false,
+        branches: Vec::new(),
+        current_branch: None,
+        unignored_env_paths: Vec::new(),
+        staged_unignored_env_paths: Vec::new(),
+        open_branch_picker: false,
+        prompt_carry_branch: None,
+        latest_turn_label: None,
+        latest_turn_oid: None,
+    });
+
+    let backend = TestBackend::new(60, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
+    let buf = terminal.backend().buffer();
+    let mut saw_reversed = false;
+    for y in 0..buf.area.height {
+        for x in 0..buf.area.width {
+            let cell = &buf[(x, y)];
+            assert_eq!(cell.fg, Color::Reset, "fg at ({x},{y})");
+            assert_eq!(cell.bg, Color::Reset, "bg at ({x},{y})");
+            if cell.modifier.contains(Modifier::REVERSED) {
+                saw_reversed = true;
+            }
+        }
+    }
+    assert!(
+        saw_reversed,
+        "expected REVERSED modifier for NO_COLOR selection/scope"
+    );
+
+    let _ = fs::remove_dir_all(&home);
+    let _ = fs::remove_dir_all(&repo);
+}

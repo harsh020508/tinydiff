@@ -627,7 +627,7 @@ fn print_setup_ready(ctx: &AdapterContext, env: &EnvSnapshot, hooked: usize, hea
     let path_ok = agents::binary_is_on_path(ctx);
     let split_ok = tinydiff::launcher::detect(env).supports_split();
     let label = if healthy { "Ready" } else { "Partially ready" };
-    if healthy && io::stdout().is_terminal() && env.get("NO_COLOR").is_none() {
+    if healthy && io::stdout().is_terminal() && !tinydiff::theme::no_color(env) {
         println!(
             "tinydiff: \x1b[32m{label}\x1b[0m — {hooked} hook(s), PATH {}, split {}",
             if path_ok { "ok" } else { "check" },
