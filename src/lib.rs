@@ -27,6 +27,7 @@
 pub mod agents;
 pub mod app;
 pub mod checkpoint;
+pub mod cli;
 pub mod clipboard;
 pub mod config;
 pub mod event;

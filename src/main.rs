@@ -4,7 +4,7 @@ use std::io::{self, IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::Parser;
 use ratatui::crossterm::event::{
     DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture,
 };
@@ -14,179 +14,11 @@ use serde_json::Value;
 
 use tinydiff::agents::{self, AdapterContext, CheckStatus, SignalEvent};
 use tinydiff::app::{App, Options};
+use tinydiff::cli::{Cli, Command};
 use tinydiff::event;
 use tinydiff::git::{Repo, Scope};
 use tinydiff::session::{self, EnvSnapshot, Session};
 use tinydiff::signal::{self, SignalRequest};
-
-#[derive(Debug, Parser)]
-#[command(
-    name = "tinydiff",
-    version,
-    bin_name = "tinydiff",
-    about = "Narrow live diff rail for terminal coding agents",
-    before_help = "Quick start (no setup needed):\n  \
-        tinydiff claude      open one window with your agent + the rail\n  \
-        tinydiff opencode\n  \
-        tinydiff codex\n  \
-        tinydiff gemini\n\n  \
-        tinydiff --here claude   split inside this terminal instead\n\n\
-        Commands: setup, open, run, doctor, theme, config, guard, undo, signal, uninstall"
-)]
-struct Cli {
-    /// Repository path (defaults to the current directory)
-    #[arg(value_name = "PATH")]
-    path: Option<PathBuf>,
-
-    /// Open in the All (HEAD) scope
-    #[arg(long)]
-    all: bool,
-
-    /// Split the rail into this terminal (`tinydiff --here`); the agent
-    /// shorthand reads the same flag as `tinydiff <agent> --here`
-    #[arg(long)]
-    here: bool,
-
-    /// Clamp the rail to this many columns (34-48 recommended)
-    #[arg(long, value_name = "COLS")]
-    width: Option<u16>,
-
-    /// Follow the focused repository and open MRU repo tabs
-    #[arg(long)]
-    follow: bool,
-
-    /// Window key shared by every pane of one terminal (set by the launcher)
-    #[arg(long, value_name = "KEY")]
-    window_key: Option<String>,
-
-    /// Override the resolved theme (`auto`, `terminal`, or a preset name)
-    #[arg(long, value_name = "THEME")]
-    theme: Option<String>,
-
-    /// Agent id to pair with, so the rail loads that agent's theme on frame 1
-    #[arg(long, value_name = "AGENT")]
-    agent: Option<String>,
-
-    #[command(subcommand)]
-    command: Option<Command>,
-}
-
-#[derive(Debug, Subcommand)]
-enum Command {
-    /// Install hook integrations (detected agents by default)
-    Setup {
-        /// Agent ids, e.g. claude codex gemini
-        #[arg(value_name = "AGENT")]
-        agents: Vec<String>,
-        /// Comma-separated agent ids, e.g. --agents opencode,shell
-        #[arg(long = "agents", value_delimiter = ',', value_name = "IDS")]
-        agent_flags: Vec<String>,
-        /// Install every adapter, detected or not
-        #[arg(long)]
-        all: bool,
-        /// Print the config diff that would be applied, without writing
-        #[arg(long)]
-        dry_run: bool,
-    },
-    /// Remove hook integrations
-    Uninstall {
-        /// Agent ids (all adapters when empty)
-        agents: Vec<String>,
-    },
-    /// Validate configs, the signal contract and terminal support
-    Doctor,
-    /// Inspect resolved theme, provenance, and watched paths
-    Theme {
-        /// Print agent, config source, palette, and watch list
-        #[arg(long)]
-        explain: bool,
-        /// Agent id to inspect (defaults to active focus.json or shell)
-        #[arg(long, value_name = "AGENT")]
-        agent: Option<String>,
-        /// Repository path (defaults to current directory)
-        #[arg(value_name = "PATH")]
-        path: Option<PathBuf>,
-    },
-    /// Universal wrapper: launch any CLI agent with zero hooks (`tinydiff run -- <cmd>`)
-    Run {
-        /// Split inside this terminal instead of opening a separate window
-        #[arg(long)]
-        here: bool,
-        /// Agent command and arguments (`--` is optional)
-        #[arg(
-            trailing_var_arg = true,
-            allow_hyphen_values = true,
-            required = true,
-            value_name = "CMD"
-        )]
-        command: Vec<String>,
-    },
-    /// Open the rail now in this repository (clears any `q` dismissal)
-    Open {
-        /// Repository path (defaults to the current directory)
-        #[arg(value_name = "PATH")]
-        path: Option<PathBuf>,
-    },
-    /// Agent hook entry point: block AI pushes while Push Lock is on
-    Guard {
-        /// Operation to guard (`push`, `pre-push`, or `destructive`)
-        #[arg(value_name = "KIND")]
-        kind: String,
-        /// Adapter id, e.g. claude or opencode
-        #[arg(long, value_name = "AGENT")]
-        agent: String,
-        /// Command to inspect instead of reading a hook payload from stdin
-        #[arg(long, value_name = "CMD")]
-        command: Option<String>,
-        /// Remote name for `pre-push` hook evaluation
-        #[arg(long, value_name = "REMOTE")]
-        remote: Option<String>,
-        /// Structured argv from the `git` shim (`guard push --agent shim -- <git args>`);
-        /// keeps argument boundaries that a flattened command string loses
-        #[arg(
-            trailing_var_arg = true,
-            allow_hyphen_values = true,
-            value_name = "ARG"
-        )]
-        args: Vec<String>,
-    },
-    /// List or restore persisted revert journal entries
-    Undo {
-        /// Print the journal entries (newest first)
-        #[arg(long)]
-        list: bool,
-        /// Restore one journal entry by id
-        #[arg(long, value_name = "ID")]
-        restore: Option<String>,
-    },
-    /// Inspect optional configuration (`~/.config/tinydiff/config.toml`)
-    Config {
-        /// Print the resolved configuration as TOML
-        #[arg(long)]
-        print: bool,
-        /// Resolve per-agent overrides for this agent id
-        #[arg(long, value_name = "AGENT")]
-        agent: Option<String>,
-    },
-    /// Hook entry point (stdout is protocol-sensitive)
-    Signal {
-        /// Adapter id, e.g. claude or gemini
-        #[arg(long)]
-        agent: String,
-        /// Lifecycle event: start, launch, turn-start, cwd, file, end
-        #[arg(long, default_value = "cwd", value_parser = parse_event)]
-        event: SignalEvent,
-        /// Validate without launching or writing state
-        #[arg(long)]
-        dry_run: bool,
-    },
-}
-
-fn parse_event(value: &str) -> Result<SignalEvent, String> {
-    SignalEvent::parse(value).ok_or_else(|| {
-        format!("unknown event `{value}` (start, launch, turn-start, cwd, file, end)")
-    })
-}
 
 fn guard_cwd(value: &Value) -> Option<PathBuf> {
     for key in [
@@ -639,6 +471,11 @@ fn run_command(command: Command) -> ExitCode {
         }
         Command::Open { path } => run_open(path),
         Command::Run { command, .. } => run_wrapped_agent(&command, &env),
+        Command::Completions { shell } => {
+            let mut cmd = Cli::command();
+            clap_complete::generate(shell, &mut cmd, "tinydiff", &mut io::stdout());
+            ExitCode::SUCCESS
+        }
         Command::Config { print, agent } => match tinydiff::config::Config::load(&env) {
             Ok((cfg, source)) => {
                 if print {
