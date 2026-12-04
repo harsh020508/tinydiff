@@ -544,14 +544,20 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
                     key_style,
                 ));
             }
-            PromptKind::ConfirmRollback { short_oid } => {
-                spans.push(Span::styled(
-                    clip(
-                        &format!("Rollback entire turn to {short_oid}? [y/N]"),
-                        hints_width,
-                    ),
-                    key_style,
-                ));
+            PromptKind::ConfirmRollback { selected } => {
+                let total = app.turn_checkpoints.len();
+                let text = if let Some(cp) = app.turn_checkpoints.get(*selected) {
+                    let short: String = cp.oid.chars().take(7).collect();
+                    let nav = if total > 1 {
+                        format!(" [{}/{} ↑↓]", selected + 1, total)
+                    } else {
+                        String::new()
+                    };
+                    format!("Rollback to {short} ({}){nav}? [y/N]", cp.label)
+                } else {
+                    "Rollback entire turn? [y/N]".to_string()
+                };
+                spans.push(Span::styled(clip(&text, hints_width), key_style));
             }
             PromptKind::CommitMessage { staged, suggestion } => {
                 let prefix = format!("Commit message ({staged} files) > ");

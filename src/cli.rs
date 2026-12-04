@@ -19,7 +19,7 @@ use crate::agents::SignalEvent;
         tinydiff codex\n  \
         tinydiff gemini\n\n  \
         tinydiff --here claude   split inside this terminal instead\n\n\
-        Commands: setup, open, run, doctor, theme, config, completions, guard, undo, signal, uninstall"
+        Commands: setup, open, run, doctor, theme, config, turns, completions, guard, undo, signal, uninstall"
 )]
 pub struct Cli {
     /// Repository path (defaults to the current directory)
@@ -162,6 +162,18 @@ pub enum Command {
         /// Resolve per-agent overrides for this agent id
         #[arg(long, value_name = "AGENT")]
         agent: Option<String>,
+    },
+    /// Inspect or roll back shadow turn checkpoints
+    Turns {
+        /// List turn checkpoints (newest first)
+        #[arg(long)]
+        list: bool,
+        /// Roll back the working tree to a checkpoint oid prefix or ref
+        #[arg(long, value_name = "ID")]
+        rollback: Option<String>,
+        /// Repository path (defaults to the current directory)
+        #[arg(value_name = "PATH")]
+        path: Option<PathBuf>,
     },
     /// Generate shell completion scripts (`bash`, `zsh`, `fish`, `powershell`, `elvish`)
     Completions {

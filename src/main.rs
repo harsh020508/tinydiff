@@ -202,6 +202,59 @@ fn run_undo(list: bool, restore: Option<String>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn run_turns(list: bool, rollback: Option<String>, path: Option<PathBuf>) -> ExitCode {
+    let start = path.unwrap_or_else(|| PathBuf::from("."));
+    let repo = match Repo::open(&start) {
+        Ok(repo) => repo,
+        Err(error) => {
+            eprintln!("tinydiff: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let checkpoints = match tinydiff::checkpoint::list_checkpoints(repo.root()) {
+        Ok(list) => list,
+        Err(error) => {
+            eprintln!("tinydiff: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Some(target) = rollback {
+        let Some(found) = checkpoints
+            .iter()
+            .find(|cp| cp.ref_name == target || cp.oid.starts_with(&target))
+        else {
+            eprintln!("tinydiff: no turn checkpoint matching `{target}`");
+            return ExitCode::FAILURE;
+        };
+        return match tinydiff::checkpoint::rollback_to_checkpoint(repo.root(), &found.oid) {
+            Ok(_) => {
+                println!(
+                    "tinydiff: rolled back to {} ({})",
+                    &found.oid[..found.oid.len().min(7)],
+                    found.label
+                );
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("tinydiff: rollback failed: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if checkpoints.is_empty() {
+        println!("tinydiff: no turn checkpoints");
+        return ExitCode::SUCCESS;
+    }
+    if !list {
+        println!("tinydiff: turn checkpoints (newest first)");
+    }
+    for cp in checkpoints {
+        let short: String = cp.oid.chars().take(7).collect();
+        println!("{short}  {:<20} {}", cp.label, cp.ref_name);
+    }
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     // `tinydiff claude --resume` must forward every trailing argument verbatim,
     // so the agent shorthand is recognised before clap sees it. Anything that
@@ -471,6 +524,11 @@ fn run_command(command: Command) -> ExitCode {
         }
         Command::Open { path } => run_open(path),
         Command::Run { command, .. } => run_wrapped_agent(&command, &env),
+        Command::Turns {
+            list,
+            rollback,
+            path,
+        } => run_turns(list, rollback, path),
         Command::Completions { shell } => {
             let mut cmd = Cli::command();
             clap_complete::generate(shell, &mut cmd, "tinydiff", &mut io::stdout());
