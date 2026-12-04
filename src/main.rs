@@ -457,23 +457,54 @@ fn run_command(command: Command) -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Command::Doctor => {
+        Command::Doctor { bundle } => {
             let cwd = std::env::current_dir().unwrap_or_default();
             let report = agents::run_doctor(&ctx, &env, &cwd);
-            for check in &report.checks {
-                let tag = match check.status {
-                    CheckStatus::Ok => "ok  ",
-                    CheckStatus::Partial => "part",
-                    CheckStatus::Warn => "warn",
-                    CheckStatus::Fail => "fail",
-                };
-                println!("{tag} {:<18} {}", check.name, check.detail);
-            }
-            if report.ok() {
+            if let Some(bundle_path) = bundle {
+                let git_version = tinydiff::gitcmd::command(&cwd)
+                    .arg("--version")
+                    .output()
+                    .ok()
+                    .filter(|out| out.status.success())
+                    .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+                    .unwrap_or_else(|| "unavailable".to_string());
+                let body = agents::format_doctor_bundle(&report, &ctx, &env, &cwd, &git_version);
+                if let Some(parent) = bundle_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        if let Err(error) = std::fs::create_dir_all(parent) {
+                            eprintln!("tinydiff: could not create {}: {error}", parent.display());
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                }
+                if let Err(error) = std::fs::write(&bundle_path, body) {
+                    eprintln!(
+                        "tinydiff: could not write {}: {error}",
+                        bundle_path.display()
+                    );
+                    return ExitCode::FAILURE;
+                }
+                println!(
+                    "tinydiff: wrote redacted doctor bundle to {}",
+                    bundle_path.display()
+                );
                 ExitCode::SUCCESS
             } else {
-                eprintln!("tinydiff: {} check(s) failed", report.failures());
-                ExitCode::FAILURE
+                for check in &report.checks {
+                    let tag = match check.status {
+                        CheckStatus::Ok => "ok  ",
+                        CheckStatus::Partial => "part",
+                        CheckStatus::Warn => "warn",
+                        CheckStatus::Fail => "fail",
+                    };
+                    println!("{tag} {:<18} {}", check.name, check.detail);
+                }
+                if report.ok() {
+                    ExitCode::SUCCESS
+                } else {
+                    eprintln!("tinydiff: {} check(s) failed", report.failures());
+                    ExitCode::FAILURE
+                }
             }
         }
         Command::Theme {
