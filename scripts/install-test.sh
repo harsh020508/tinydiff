@@ -11,7 +11,7 @@
 
 set -eu
 
-here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+here="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 installer="$here/install.sh"
 [ -f "$installer" ] || {
   printf 'install-test: missing %s\n' "$installer" >&2
@@ -101,6 +101,7 @@ run_installer() {
   rm -rf "$home" "$work/log"
   mkdir -p "$home" "$work/log"
   # The stubbed PATH hides any real gh, so only the cases that add one call it.
+  # shellcheck disable=SC2086 # INSTALL_ARGS is split on purpose
   env -i \
     PATH="$work/stub:/usr/bin:/bin" \
     HOME="$home" \
@@ -110,7 +111,7 @@ run_installer() {
     STUB_ARCHIVE="$work/tinydiff-test.tar.gz" \
     STUB_SUM="$sum" \
     "$@" \
-    sh "$installer" ${INSTALL_ARGS:-}   # shellcheck disable=SC2086 # deliberate word splitting
+    sh "$installer" ${INSTALL_ARGS:-}
 }
 
 urls() { cat "$work/log/urls" 2>/dev/null || true; }
