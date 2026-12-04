@@ -41,6 +41,8 @@ All notable changes to `tinydiff` will be documented in this file.
 
 - Split large source modules (`push_lock`, `launcher`, `git`, `app`) into
   single-purpose submodules with zero behavior change (R1).
+- The MSRV job also checks the `x86_64-pc-windows-msvc` target, so a
+  Windows-only dependency cannot silently raise the floor (DEP4).
 ### Fixed
 
 - `tinydiff setup --dry-run` mirrors only the agent config paths instead of the
