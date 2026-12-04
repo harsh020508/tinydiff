@@ -255,6 +255,33 @@ fn run_turns(list: bool, rollback: Option<String>, path: Option<PathBuf>) -> Exi
     ExitCode::SUCCESS
 }
 
+fn run_export(
+    scope: Scope,
+    format: tinydiff::export::ExportFormat,
+    path: Option<PathBuf>,
+) -> ExitCode {
+    let start = path.unwrap_or_else(|| PathBuf::from("."));
+    let repo = match Repo::open(&start) {
+        Ok(repo) => repo,
+        Err(error) => {
+            eprintln!("tinydiff: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let changes = match repo.changes(scope) {
+        Ok(changes) => changes,
+        Err(error) => {
+            eprintln!("tinydiff: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    print!(
+        "{}",
+        tinydiff::export::render(&repo, scope, &changes, format)
+    );
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     // `tinydiff claude --resume` must forward every trailing argument verbatim,
     // so the agent shorthand is recognised before clap sees it. Anything that
@@ -529,6 +556,11 @@ fn run_command(command: Command) -> ExitCode {
             rollback,
             path,
         } => run_turns(list, rollback, path),
+        Command::Export {
+            scope,
+            format,
+            path,
+        } => run_export(scope, format, path),
         Command::Completions { shell } => {
             let mut cmd = Cli::command();
             clap_complete::generate(shell, &mut cmd, "tinydiff", &mut io::stdout());

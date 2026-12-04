@@ -31,6 +31,7 @@ pub mod cli;
 pub mod clipboard;
 pub mod config;
 pub mod event;
+pub mod export;
 pub mod git;
 pub mod gitcmd;
 pub mod highlight;
