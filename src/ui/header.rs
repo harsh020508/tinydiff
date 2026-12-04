@@ -156,7 +156,7 @@ fn build_scope_spans(
             text,
             if active {
                 let style = Style::default().fg(theme.text).bg(theme.bg_panel);
-                if theme.bg_panel == Color::Reset && theme.accent != Color::Reset {
+                if theme.bg_panel == Color::Reset {
                     style.add_modifier(Modifier::REVERSED)
                 } else {
                     style

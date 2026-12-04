@@ -504,6 +504,14 @@ const THEME_1337: Seed = seed!(
     0x191919, 0x212121, 0x2b2b2b, 0x3d3d3d, 0xf8f8f2, 0x6d6d6d, 0x8cdaff, 0x85e89d, 0xff5e5e,
     0xff5e5e, 0xfbe3bf, 0x6d6d6d, 0xfdc253, 0x8cdaff
 );
+const HIGH_CONTRAST: Seed = seed!(
+    0x000000, 0x111111, 0x262626, 0x3a3a3a, 0xffffff, 0xd0d0d0, 0x00ffff, 0x00ff66, 0xff5555,
+    0x66ccff, 0xffff66, 0xb8b8b8, 0xffcc66, 0x66ffcc
+);
+const HIGH_CONTRAST_LIGHT: Seed = seed!(
+    0xffffff, 0xf0f0f0, 0xd6e4ff, 0xb3d1ff, 0x000000, 0x333333, 0x0000cc, 0x006600, 0xaa0000,
+    0x0044aa, 0x7a3e00, 0x444444, 0x884400, 0x005566
+);
 
 fn normalize(name: &str) -> String {
     name.chars()
@@ -571,6 +579,12 @@ fn named_seed(name: &str, mode: Mode) -> Option<Seed> {
         "vercel" => Some(VERCEL),
         "base16oceandark" => Some(BASE16_OCEAN_DARK),
         "1337" => Some(THEME_1337),
+        "highcontrast" | "hc" => Some(match mode {
+            Mode::Dark => HIGH_CONTRAST,
+            Mode::Light => HIGH_CONTRAST_LIGHT,
+        }),
+        "highcontrastdark" => Some(HIGH_CONTRAST),
+        "highcontrastlight" => Some(HIGH_CONTRAST_LIGHT),
         "onehalflight" => generated::lookup("onedark", Mode::Light),
         _ => None,
     } {
@@ -696,6 +710,15 @@ pub fn resolve_with_terminal(
             if matches!(norm.as_str(), "terminal" | "ansi" | "system") {
                 return Resolved {
                     theme: Theme::ansi(terminal.bg),
+                    source: format!("override:{override_name}"),
+                    watch: Vec::new(),
+                    watch_files: Vec::new(),
+                    unmapped: None,
+                };
+            }
+            if matches!(norm.as_str(), "monochrome" | "mono" | "nocolor") {
+                return Resolved {
+                    theme: Theme::plain(),
                     source: format!("override:{override_name}"),
                     watch: Vec::new(),
                     watch_files: Vec::new(),
