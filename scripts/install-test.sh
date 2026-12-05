@@ -100,7 +100,7 @@ run_installer() {
   home="$work/home"
   rm -rf "$home" "$work/log"
   mkdir -p "$home" "$work/log"
-  # The stubbed PATH hides any real gh, so only the cases that add one call it.
+  # The stub directory comes first, so the gh cases use the stub.
   # shellcheck disable=SC2086 # INSTALL_ARGS is split on purpose
   env -i \
     PATH="$work/stub:/usr/bin:/bin" \
@@ -208,10 +208,29 @@ else
   fail "gh present should verify the attestation and install"
 fi
 
-# With no gh, the checksum alone installs (documented baseline).
+# With no gh, the checksum alone installs (documented baseline). Hosted images
+# ship a real `gh` in /usr/bin, so when one is visible on the installer's PATH,
+# this case runs with a PATH holding just the tools it needs and no gh at all.
 INSTALL_ARGS=""
 rm -f "$work/stub/gh"
-if run_installer >/dev/null 2>&1; then
+nogh_path="$work/stub:/usr/bin:/bin"
+for dir in /usr/bin /bin; do
+  [ -x "$dir/gh" ] || continue
+  no_gh="$work/nogh-bin"
+  mkdir -p "$no_gh"
+  for tool in sh curl tar gzip grep awk head uname ldd mktemp sha256sum shasum \
+    install cp chmod mkdir rm dirname basename; do
+    for src in "$work/stub" /usr/bin /bin; do
+      if [ -x "$src/$tool" ] && [ ! -d "$src/$tool" ]; then
+        cp -p "$src/$tool" "$no_gh/$tool" || fail "could not stage $tool for the no-gh case"
+        break
+      fi
+    done
+  done
+  nogh_path="$no_gh"
+  break
+done
+if run_installer PATH="$nogh_path" >/dev/null 2>&1; then
   pass "no gh installs on the checksum alone"
 else
   fail "no gh should still install"
