@@ -13,6 +13,7 @@ use ratatui::Frame;
 
 use super::{clip, divider, inner_width, PAD_X};
 use crate::app::{App, PromptKind};
+use crate::git::Scope;
 use crate::theme::Theme;
 
 /// A hint segment: quiet `key` + muted `label`.
@@ -238,6 +239,7 @@ enum Pill {
 }
 
 fn candidate_texts(
+    scope: Scope,
     staged: usize,
     ahead: usize,
     notes: usize,
@@ -268,6 +270,13 @@ fn candidate_texts(
     }
     let hints: &'static [Hint] = if ticker { &TICKER_HINTS } else { &HINTS };
     for hint in hints {
+        if scope == Scope::Staged && hint.key == "a" {
+            continue;
+        }
+        if scope == Scope::Staged && hint.key == "x" {
+            out.push(("x unstage".to_string(), None));
+            continue;
+        }
         out.push((hint.text(), None));
     }
     out
@@ -310,7 +319,7 @@ pub fn workflow_line(width: usize, staged: usize, ahead: usize) -> String {
     let budget = width
         .saturating_sub((1 + PAD_X + PAD_X) as usize)
         .saturating_sub(help.chars().count());
-    let candidates = candidate_texts(staged, ahead, 0, false, false, false);
+    let candidates = candidate_texts(Scope::Unreviewed, staged, ahead, 0, false, false, false);
     let chosen = fit_candidates(budget, &candidates);
     let mut text = String::from(" ");
     for (index, (segment, _)) in chosen.iter().enumerate() {
@@ -336,6 +345,7 @@ fn workflow_spans(app: &mut App, width: usize, theme: &Theme, area: Rect) -> Vec
     app.staged_box = None;
     app.push_box = None;
     let candidates = candidate_texts(
+        app.scope,
         app.staged_count,
         app.ahead_count,
         app.review_queue.count(),
@@ -534,14 +544,20 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
                     key_style,
                 ));
             }
-            PromptKind::ConfirmRollback { short_oid } => {
-                spans.push(Span::styled(
-                    clip(
-                        &format!("Rollback entire turn to {short_oid}? [y/N]"),
-                        hints_width,
-                    ),
-                    key_style,
-                ));
+            PromptKind::ConfirmRollback { selected } => {
+                let total = app.turn_checkpoints.len();
+                let text = if let Some(cp) = app.turn_checkpoints.get(*selected) {
+                    let short: String = cp.oid.chars().take(7).collect();
+                    let nav = if total > 1 {
+                        format!(" [{}/{} ↑↓]", selected + 1, total)
+                    } else {
+                        String::new()
+                    };
+                    format!("Rollback to {short} ({}){nav}? [y/N]", cp.label)
+                } else {
+                    "Rollback entire turn? [y/N]".to_string()
+                };
+                spans.push(Span::styled(clip(&text, hints_width), key_style));
             }
             PromptKind::CommitMessage { staged, suggestion } => {
                 let prefix = format!("Commit message ({staged} files) > ");
@@ -598,24 +614,42 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
                 spans.push(Span::styled(clip(&text, hints_width), key_style));
             }
             PromptKind::ConfirmStageEnv { name, .. } => {
-                let full = format!("Unignored .env file detected ({name}). Stage anyway? [y/N]");
+                let is_env = name.starts_with(".env") || name.contains("/.env");
+                let full = if is_env {
+                    format!("Unignored .env file detected ({name}). Stage anyway? [y/N]")
+                } else {
+                    format!("Secret risk detected ({name}). Stage anyway? [y/N]")
+                };
                 let text = if full.chars().count() <= hints_width {
                     full
                 } else {
-                    format!("Unignored {name} — stage? [y/N]")
+                    format!("Secret {name} — stage? [y/N]")
                 };
                 spans.push(Span::styled(clip(&text, hints_width), key_style));
             }
             PromptKind::ConfirmCommitEnv { name } => {
-                let full = format!(
-                    "Warning: {name} is staged and not in .gitignore. Commit anyway? [y/N]"
-                );
+                let is_env = name.starts_with(".env") || name.contains("/.env");
+                let full = if is_env {
+                    format!("Warning: {name} is staged and not in .gitignore. Commit anyway? [y/N]")
+                } else {
+                    format!("Warning: {name} detected in staged diff. Commit anyway? [y/N]")
+                };
                 let text = if full.chars().count() <= hints_width {
                     full
                 } else {
-                    format!("Unignored {name} staged — commit? [y/N]")
+                    format!("Secret {name} staged — commit? [y/N]")
                 };
                 spans.push(Span::styled(clip(&text, hints_width), key_style));
+            }
+            PromptKind::Search => {
+                let prefix = "/";
+                let input_budget = hints_width.saturating_sub(2);
+                spans.push(Span::styled(prefix, label_style));
+                spans.push(Span::styled(
+                    clip_tail(&prompt.input, input_budget),
+                    key_style,
+                ));
+                spans.push(Span::styled("▏", key_style));
             }
         }
     } else if let Some(toast) = app.toast.as_ref().filter(|toast| toast.active()) {

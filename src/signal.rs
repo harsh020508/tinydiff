@@ -120,6 +120,16 @@ pub fn find_git_root(start: &Path) -> Option<PathBuf> {
     }
 }
 
+fn checkpoint_label(agent: &str, session_id: Option<&str>) -> String {
+    match session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sid) => {
+            let short: String = sid.chars().take(8).collect();
+            format!("{agent}:{short}")
+        }
+        None => agent.to_string(),
+    }
+}
+
 /// Run one signal. Never panics and never writes anything but the protocol.
 pub fn execute(request: &SignalRequest) -> SignalOutcome {
     let started = Instant::now();
@@ -168,9 +178,10 @@ pub fn execute(request: &SignalRequest) -> SignalOutcome {
     let root = repo.to_string_lossy().into_owned();
     let real_repo = repo.join(".git").join("HEAD").exists() || repo.join(".git").is_file();
 
+    let cp_label = checkpoint_label(&request.agent, context.session_id.as_deref());
     let mut turn_checkpoint_override: Option<String> = None;
     if request.event.is_turn_start() && real_repo {
-        if let Ok(Some(cp)) = crate::checkpoint::create_checkpoint(&repo, &request.agent) {
+        if let Ok(Some(cp)) = crate::checkpoint::create_checkpoint(&repo, &cp_label) {
             turn_checkpoint_override = Some(cp.oid);
         }
     }
@@ -191,7 +202,7 @@ pub fn execute(request: &SignalRequest) -> SignalOutcome {
         let missing_repo_checkpoint =
             matches!(crate::checkpoint::latest_checkpoint(&repo), Ok(None));
         if turn_checkpoint.is_none() || missing_repo_checkpoint {
-            if let Ok(Some(cp)) = crate::checkpoint::create_checkpoint(&repo, &request.agent) {
+            if let Ok(Some(cp)) = crate::checkpoint::create_checkpoint(&repo, &cp_label) {
                 turn_checkpoint = Some(cp.oid);
             }
         }

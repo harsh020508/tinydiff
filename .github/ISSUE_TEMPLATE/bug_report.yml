@@ -1,0 +1,55 @@
+name: Bug report
+description: Report a bug or compatibility issue in tinydiff
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please run `tinydiff doctor --bundle` to generate a telemetry-free, redacted diagnostic file and attach or paste its contents below.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Concise description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `tinydiff ...`
+        2. Press `...`
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: tinydiff version
+      description: Output of `tinydiff --version`
+      placeholder: "tinydiff 0.1.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Linux
+        - macOS
+        - Windows (native)
+        - Windows (WSL)
+    validations:
+      required: true
+  - type: input
+    id: terminal
+    attributes:
+      label: Terminal / multiplexer & agent
+      placeholder: "e.g., tmux in Alacritty, Claude Code"
+  - type: textarea
+    id: doctor_bundle
+    attributes:
+      label: Redacted `tinydiff doctor --bundle` output
+      description: Run `tinydiff doctor --bundle` and paste the contents of `tinydiff-doctor-bundle.txt` (home/repo paths and tokens are already scrubbed).
+      render: text

@@ -16,7 +16,7 @@ use ratatui::DefaultTerminal;
 
 use crate::app::App;
 use crate::git::{FileChange, PushTarget, Repo, Scope};
-use crate::patch::{revert_hunk, stage_hunk, undo_last, UndoStack};
+use crate::patch::{revert_hunk, stage_hunk, undo_last, unstage_hunk, UndoStack};
 use crate::ui;
 use crate::watcher::{self, FocusWatch};
 
@@ -62,6 +62,10 @@ pub struct Job {
 pub enum JobAction {
     Refresh,
     Stage {
+        change: Box<FileChange>,
+        hunk: usize,
+    },
+    Unstage {
         change: Box<FileChange>,
         hunk: usize,
     },
@@ -113,13 +117,15 @@ pub struct JobOutput {
     pub staged_unignored_env_paths: Vec<String>,
     pub open_branch_picker: bool,
     pub prompt_carry_branch: Option<String>,
+    pub latest_turn_label: Option<String>,
+    pub latest_turn_oid: Option<String>,
 }
 
 /// Run the rail until `q`/`Ctrl+C`.
 pub fn run(app: &mut App, terminal: &mut DefaultTerminal) -> io::Result<()> {
     let (events, receiver) = mpsc::channel::<Event>();
     spawn_input(events.clone());
-    let jobs = spawn_worker(events.clone());
+    let jobs = spawn_worker(events.clone(), app.extra_env_patterns.clone());
     // A rail launched by the second of two quick hooks should open the repo
     // that is focused now, not the one whose split happened first.
     if app.follow {
@@ -220,13 +226,13 @@ fn spawn_input(events: Sender<Event>) {
     });
 }
 
-fn spawn_worker(events: Sender<Event>) -> Sender<Job> {
+fn spawn_worker(events: Sender<Event>, extra_env_patterns: Vec<String>) -> Sender<Job> {
     let (jobs, queue) = mpsc::channel::<Job>();
-    thread::spawn(move || worker_loop(&queue, &events));
+    thread::spawn(move || worker_loop(&queue, &events, &extra_env_patterns));
     jobs
 }
 
-fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>) {
+fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>, extra_env_patterns: &[String]) {
     let mut cached: Option<(PathBuf, Repo)> = None;
     let mut undo = UndoStack::new();
 
@@ -254,6 +260,8 @@ fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>) {
                     staged_unignored_env_paths: Vec::new(),
                     open_branch_picker: false,
                     prompt_carry_branch: None,
+                    latest_turn_label: None,
+                    latest_turn_oid: None,
                 };
                 if events.send(Event::Job(Box::new(output))).is_err() {
                     break;
@@ -274,6 +282,16 @@ fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>) {
                 Ok(applied) => {
                     message = Some(format!(
                         "staged hunk {} · {}",
+                        applied.hunk_index + 1,
+                        applied.path
+                    ));
+                }
+                Err(err) => error = Some(err.to_string()),
+            },
+            JobAction::Unstage { change, hunk } => match unstage_hunk(&repository, change, *hunk) {
+                Ok(applied) => {
+                    message = Some(format!(
+                        "unstaged hunk {} · {}",
                         applied.hunk_index + 1,
                         applied.path
                     ));
@@ -367,10 +385,19 @@ fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>) {
         }
         let branches = repository.list_local_branches().unwrap_or_default();
         let current_branch = repository.current_branch().ok().flatten();
-        let unignored_env_paths = repository.find_unignored_env_paths().unwrap_or_default();
-        let staged_unignored_env_paths = repository
-            .find_staged_unignored_env_paths()
+        let unignored_env_paths = repository
+            .find_unstaged_secret_findings(extra_env_patterns)
             .unwrap_or_default();
+        let staged_unignored_env_paths = repository
+            .find_staged_secret_findings(extra_env_patterns)
+            .unwrap_or_default();
+        let latest_turn = crate::checkpoint::latest_checkpoint(repository.root())
+            .ok()
+            .flatten();
+        let (latest_turn_label, latest_turn_oid) = match latest_turn {
+            Some(cp) => (Some(cp.label), Some(cp.oid)),
+            None => (None, None),
+        };
         let output = JobOutput {
             root: job.root,
             scope: job.scope,
@@ -396,6 +423,8 @@ fn worker_loop(queue: &Receiver<Job>, events: &Sender<Event>) {
             staged_unignored_env_paths,
             open_branch_picker,
             prompt_carry_branch,
+            latest_turn_label,
+            latest_turn_oid,
         };
         if events.send(Event::Job(Box::new(output))).is_err() {
             break;

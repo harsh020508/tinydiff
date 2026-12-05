@@ -4,6 +4,57 @@ All notable changes to `tinydiff` will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Five-scope cycling including `Staged`, where `x` unstages a single hunk back to
+  the worktree without prompting for a destructive revert.
+- Hunk/file/note navigation (`n`/`p`, `f`/`F`, `@`) and live `/` path substring
+  filtering (`Esc` clears).
+- Persistent per-repo reviewed hunk marks (`r` toggles, `U` jumps to the next
+  unreviewed file) stored alongside session state.
+- Optional `~/.config/tinydiff/config.toml` configuration (default scope, wrap,
+  ticker, theme, extra `.env` patterns, `protected_branches` /
+  `protected_remotes`, `destructive_guard`, per-agent overrides) and
+  `tinydiff config --print`.
+- Branch- and remote-aware Push Lock policies in config and `pre-push` hook
+  evaluation, plus an opt-in destructive-command guard (`destructive_guard`) for
+  `git reset --hard`, `git clean -fd`, `git checkout -- .`, `git restore .`,
+  `git branch -D`, force-pushes, and repo-root `rm -rf`.
+- Offline secret scanning (S3) for private key headers and AWS/GitHub/Slack/Stripe
+  token patterns alongside `.env`, `.pem`, and `.key` filenames before `A`/`g`.
+- Shell completions (`tinydiff completions <shell>`) and release-archive man page
+  generation via `clap_complete` / `clap_mangen`.
+- Turn attribution labels in header and checkpoints, `tinydiff turns --list` /
+  `--rollback`, and inline `R` turn-checkpoint picker.
+- `tinydiff export --scope <scope> --format md|patch|json` for non-interactive
+  diff export.
+- `high-contrast`, `high-contrast-light`, and `monochrome` theme presets plus
+  automatic live `NO_COLOR` selection preserving reverse-video selection markers.
+- `tinydiff doctor --bundle [PATH]` generating a telemetry-free diagnostic file
+  with home paths, working directory paths, and secret tokens redacted.
+- Windows `cmd /c` PATH shim CI job and integration scenario test.
+- Architecture and Push Lock documentation (`docs/ARCHITECTURE.md`,
+  `docs/PUSH_LOCK.md`), GitHub issue/PR templates, `CODE_OF_CONDUCT.md`, and
+  `justfile`.
+
+### Changed
+
+- Split large source modules (`push_lock`, `launcher`, `git`, `app`) into
+  single-purpose submodules with zero behavior change (R1).
+- The MSRV job also checks the `x86_64-pc-windows-msvc` target, so a
+  Windows-only dependency cannot silently raise the floor (DEP4).
+- A scheduled `agent-drift` workflow installs the latest npm-distributed agent
+  CLIs, previews their hooks with `setup --dry-run` and runs `doctor`, opening
+  or updating an issue when a vendor changes its schema (S6).
+### Fixed
+
+- The opt-in destructive guard blocks `rm -rf` of the repository root when
+  the command names it through a symlink (macOS reports `/var` as
+  `/private/var`).
+- `tinydiff setup --dry-run` mirrors only the agent config paths instead of the
+  whole home directory, so the preview stays instant on machines with large
+  `Downloads` or `Documents` trees.
+
 ## [0.1.1] - 2026-12-03
 
 ### Fixed
@@ -136,3 +187,7 @@ All notable changes to `tinydiff` will be documented in this file.
 - Fixed live theme refresh so atomic agent `/theme` writes and OSC 11 terminal
   changes update the rail without stale palettes.
 - Homebrew formula generation from release checksums.
+
+[Unreleased]: https://github.com/harsh020508/tinydiff/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/harsh020508/tinydiff/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/harsh020508/tinydiff/releases/tag/v0.1.0

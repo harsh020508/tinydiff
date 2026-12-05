@@ -8,10 +8,9 @@ use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
-use crate::checkpoint;
 use crate::clipboard;
 use crate::event::{Event, Job, JobAction, JobOutput};
-use crate::git::{suggest_commit_message, DiffLine, FileChange, Hunk, PushTarget, Repo, Scope};
+use crate::git::{DiffLine, FileChange, Hunk, PushTarget, Scope};
 use crate::patch::hunk_patch;
 use crate::session::{self, Focus, Session};
 
@@ -86,58 +85,9 @@ impl Toast {
 }
 
 /// What the one-line bottom prompt is collecting.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PromptKind {
-    Note,
-    ReviewComment {
-        file: usize,
-        hunk: usize,
-    },
-    ConfirmRevert {
-        file: usize,
-        hunk: usize,
-    },
-    ConfirmRollback {
-        short_oid: String,
-    },
-    /// `g`: commit message with an offline ghost suggestion.
-    CommitMessage {
-        staged: usize,
-        suggestion: String,
-    },
-    /// `A`: confirm stage-all before opening the commit prompt.
-    ConfirmStageAllAndCommit {
-        count: usize,
-        suggestion: String,
-    },
-    /// `P`: confirm the resolved remote/branch before pushing.
-    ConfirmPush {
-        target: PushTarget,
-    },
-    /// `b`: pick a local branch to switch to.
-    BranchPicker {
-        selected: usize,
-    },
-    /// Branch switch hit dirty worktree; offer carry via merge.
-    ConfirmCarryBranch {
-        target: String,
-    },
-    /// Guard: unignored .env-style file before staging.
-    ConfirmStageEnv {
-        name: String,
-        commit_after: bool,
-    },
-    /// Guard: staged unignored .env-style file before commit.
-    ConfirmCommitEnv {
-        name: String,
-    },
-}
+mod prompt;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Prompt {
-    pub kind: PromptKind,
-    pub input: String,
-}
+pub use prompt::{Prompt, PromptKind};
 
 /// Launch options that shape the initial rail state.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -149,6 +99,8 @@ pub struct Options {
     pub theme: Option<String>,
     /// Explicit `--agent <id>`: the rail paints that agent's theme on frame 1.
     pub agent: Option<String>,
+    /// Extra glob patterns for unignored secret paths (from `config.toml`).
+    pub extra_env_patterns: Vec<String>,
 }
 
 impl Default for Options {
@@ -160,6 +112,7 @@ impl Default for Options {
             follow: false,
             theme: None,
             agent: None,
+            extra_env_patterns: Vec::new(),
         }
     }
 }
@@ -247,8 +200,13 @@ pub struct App {
     pub current_branch: Option<String>,
     pub unignored_env_paths: Vec<String>,
     pub staged_unignored_env_paths: Vec<String>,
+    pub extra_env_patterns: Vec<String>,
     pub turn_rollback_stack: Vec<crate::checkpoint::Checkpoint>,
+    pub turn_checkpoints: Vec<crate::checkpoint::Checkpoint>,
+    pub latest_turn_label: Option<String>,
+    pub latest_turn_oid: Option<String>,
     pub review_queue: crate::review::ReviewQueue,
+    pub reviewed: crate::reviewed::ReviewedStore,
     pub quit: bool,
     pub dirty: bool,
     pub pulse: bool,
@@ -272,6 +230,8 @@ pub struct App {
     pub terminal: crate::launcher::TerminalKind,
     /// Current agent session ID for multi-session switching.
     pub current_session_id: Option<String>,
+    /// Active `/` path filter (case-insensitive substring).
+    pub search_query: Option<String>,
     head: Option<String>,
     head_changed_at: Option<Instant>,
     had_dirty: bool,
@@ -287,6 +247,7 @@ impl App {
         let push_locked = crate::push_lock::is_push_locked(&root);
         let hooks_path_custom = crate::push_lock::uses_custom_hooks_path(&root);
         let hook_unsupported = crate::push_lock::has_unsupported_hook(&root);
+        let reviewed = crate::reviewed::ReviewedStore::load(&root);
         // Pairing precedence: explicit `--agent`, the launcher's env var, then
         // this window's `focus.json`. Without one of these the rail resolved
         // the `shell` palette and watched no agent config at all, which is why
@@ -366,8 +327,13 @@ impl App {
             current_branch: None,
             unignored_env_paths: Vec::new(),
             staged_unignored_env_paths: Vec::new(),
+            extra_env_patterns: options.extra_env_patterns,
             turn_rollback_stack: Vec::new(),
+            turn_checkpoints: Vec::new(),
+            latest_turn_label: None,
+            latest_turn_oid: None,
             review_queue: crate::review::ReviewQueue::new(),
+            reviewed,
             quit: false,
             dirty: true,
             pulse: false,
@@ -385,6 +351,7 @@ impl App {
             last_theme_poll: Instant::now(),
             terminal: crate::launcher::detect(&crate::session::EnvSnapshot::from_process()),
             current_session_id: None,
+            search_query: None,
             head: None,
             head_changed_at: None,
             had_dirty: false,
@@ -735,10 +702,22 @@ impl App {
             .max(1)
     }
 
-    fn rebuild_rows(&mut self) {
+    pub(super) fn matches_search(&self, path: &str) -> bool {
+        match &self.search_query {
+            Some(query) if !query.is_empty() => path
+                .to_ascii_lowercase()
+                .contains(&query.to_ascii_lowercase()),
+            _ => true,
+        }
+    }
+
+    pub(super) fn rebuild_rows(&mut self) {
         let keep_row = self.selected_row();
         let mut rows = Vec::new();
         for (index, file) in self.files.iter().enumerate() {
+            if !self.matches_search(&file.path) {
+                continue;
+            }
             rows.push(Row::File { file: index });
             if !self.expanded.contains(&file.path) {
                 continue;
@@ -890,7 +869,7 @@ impl App {
         self.clamp_selection();
     }
 
-    fn schedule_refresh(&mut self, jobs: &mut Vec<Job>) {
+    pub(super) fn schedule_refresh(&mut self, jobs: &mut Vec<Job>) {
         if self.pending {
             self.needs_refresh = true;
             return;
@@ -903,7 +882,7 @@ impl App {
         });
     }
 
-    fn toast(&mut self, text: impl Into<String>, error: bool) {
+    pub(super) fn toast(&mut self, text: impl Into<String>, error: bool) {
         self.toast = Some(Toast {
             text: text.into(),
             at: Instant::now(),
@@ -995,6 +974,19 @@ impl App {
             }
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
+            KeyCode::Char('n') => self.jump_hunk(1),
+            KeyCode::Char('p') => self.jump_hunk(-1),
+            KeyCode::Char('f') => self.jump_file(1),
+            KeyCode::Char('F') => self.jump_file(-1),
+            KeyCode::Char('U') => self.jump_next_unreviewed_file(),
+            KeyCode::Char('r') => self.toggle_reviewed(),
+            KeyCode::Char('@') => self.jump_to_noted_hunk(),
+            KeyCode::Char('/') => {
+                self.prompt = Some(Prompt {
+                    kind: PromptKind::Search,
+                    input: self.search_query.clone().unwrap_or_default(),
+                });
+            }
             KeyCode::Enter => self.activate(),
             KeyCode::Tab => self.cycle_scope(jobs),
             KeyCode::Char('a') => self.start_stage(jobs),
@@ -1003,7 +995,7 @@ impl App {
             KeyCode::Char('P') => jobs.extend(self.open_push_prompt()),
             KeyCode::Char('b') => self.start_branch_picker(jobs),
             KeyCode::Char('L') => self.toggle_push_lock(),
-            KeyCode::Char('x') => self.start_revert(),
+            KeyCode::Char('x') => self.start_revert(jobs),
             KeyCode::Char('s') => self.save_turn_checkpoint(jobs),
             KeyCode::Char('u') => self.on_undo_key(jobs),
             KeyCode::Char('c') => self.copy_selection(None),
@@ -1040,6 +1032,9 @@ impl App {
             KeyCode::Esc => {
                 self.toast = None;
                 self.pan = 0;
+                if self.search_query.take().is_some() {
+                    self.rebuild_rows();
+                }
             }
             _ => {}
         }
@@ -1065,6 +1060,227 @@ impl App {
         }
     }
 
+    pub(super) fn visible_file_indices(&self) -> Vec<usize> {
+        self.files
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| self.matches_search(&file.path))
+            .map(|(idx, _)| idx)
+            .collect()
+    }
+
+    pub(super) fn focus_hunk(&mut self, file: usize, hunk: usize) {
+        if let Some(change) = self.files.get(file) {
+            self.expanded.insert(change.path.clone());
+        }
+        self.rebuild_rows();
+        if let Some(pos) = self
+            .rows
+            .iter()
+            .position(
+                |row| matches!(*row, Row::Line { file: f, hunk: h, .. } if f == file && h == hunk),
+            )
+            .or_else(|| {
+                self.rows
+                    .iter()
+                    .position(|row| matches!(*row, Row::File { file: f } if f == file))
+            })
+        {
+            self.selected = pos;
+        }
+        self.dirty = true;
+    }
+
+    /// Jump to the next (`delta > 0`) or previous (`delta < 0`) hunk in view.
+    fn jump_hunk(&mut self, delta: isize) {
+        let mut hunks = Vec::new();
+        for file_idx in self.visible_file_indices() {
+            for hunk_idx in 0..self.files[file_idx].hunks.len() {
+                hunks.push((file_idx, hunk_idx));
+            }
+        }
+        if hunks.is_empty() {
+            self.toast("no hunks in view", false);
+            return;
+        }
+        let target_pos = match self.selected_row() {
+            Some(Row::Line { file, hunk, .. }) | Some(Row::Comment { file, hunk }) => {
+                let cur = hunks
+                    .iter()
+                    .position(|&(f, h)| f == file && h == hunk)
+                    .unwrap_or(0);
+                if delta >= 0 {
+                    (cur + 1) % hunks.len()
+                } else {
+                    (cur + hunks.len() - 1) % hunks.len()
+                }
+            }
+            Some(Row::File { file }) => {
+                let expanded = self
+                    .files
+                    .get(file)
+                    .is_some_and(|change| self.expanded.contains(&change.path));
+                if delta >= 0 {
+                    if expanded {
+                        if let Some(cur) = hunks.iter().position(|&(f, h)| f == file && h == 0) {
+                            (cur + 1) % hunks.len()
+                        } else {
+                            hunks.iter().position(|&(f, _)| f > file).unwrap_or(0)
+                        }
+                    } else {
+                        hunks.iter().position(|&(f, _)| f >= file).unwrap_or(0)
+                    }
+                } else {
+                    hunks
+                        .iter()
+                        .rposition(|&(f, _)| f < file)
+                        .unwrap_or(hunks.len() - 1)
+                }
+            }
+            _ => {
+                if delta >= 0 {
+                    0
+                } else {
+                    hunks.len() - 1
+                }
+            }
+        };
+        let (file, hunk) = hunks[target_pos];
+        self.focus_hunk(file, hunk);
+    }
+
+    /// Jump to the next (`delta > 0`) or previous (`delta < 0`) file header in view.
+    fn jump_file(&mut self, delta: isize) {
+        let visible = self.visible_file_indices();
+        if visible.is_empty() {
+            return;
+        }
+        let cur_file = match self.selected_row() {
+            Some(Row::File { file })
+            | Some(Row::Line { file, .. })
+            | Some(Row::Note { file })
+            | Some(Row::Comment { file, .. }) => Some(file),
+            _ => None,
+        };
+        let target_file = match cur_file.and_then(|f| visible.iter().position(|&idx| idx == f)) {
+            Some(pos) => {
+                let next = if delta >= 0 {
+                    (pos + 1) % visible.len()
+                } else {
+                    (pos + visible.len() - 1) % visible.len()
+                };
+                visible[next]
+            }
+            None => visible[0],
+        };
+        if let Some(pos) = self
+            .rows
+            .iter()
+            .position(|row| matches!(*row, Row::File { file } if file == target_file))
+        {
+            self.selected = pos;
+            self.dirty = true;
+        }
+    }
+
+    /// Jump to the first hunk in view that has a queued review note.
+    fn jump_to_noted_hunk(&mut self) {
+        for file_idx in self.visible_file_indices() {
+            let change = &self.files[file_idx];
+            for (hunk_idx, hunk) in change.hunks.iter().enumerate() {
+                if !self
+                    .review_queue
+                    .get_for_hunk(&self.root, &change.path, &hunk.header())
+                    .is_empty()
+                {
+                    self.focus_hunk(file_idx, hunk_idx);
+                    return;
+                }
+            }
+        }
+        self.toast("No review notes in this scope", false);
+    }
+
+    pub fn is_hunk_reviewed(&self, file: usize, hunk: usize) -> bool {
+        let Some(change) = self.files.get(file) else {
+            return false;
+        };
+        let Some(hunk_data) = change.hunks.get(hunk) else {
+            return false;
+        };
+        self.reviewed
+            .contains(&crate::reviewed::hunk_hash(&change.path, hunk_data))
+    }
+
+    pub fn is_file_reviewed(&self, file: usize) -> bool {
+        let Some(change) = self.files.get(file) else {
+            return false;
+        };
+        !change.hunks.is_empty()
+            && (0..change.hunks.len()).all(|hunk| self.is_hunk_reviewed(file, hunk))
+    }
+
+    fn toggle_reviewed(&mut self) {
+        let Some((file, hunk)) = self.hunk_at_selection() else {
+            self.toast("no hunk selected", true);
+            return;
+        };
+        let Some(change) = self.files.get(file) else {
+            return;
+        };
+        let Some(hunk_data) = change.hunks.get(hunk) else {
+            return;
+        };
+        let hash = crate::reviewed::hunk_hash(&change.path, hunk_data);
+        let marked = self.reviewed.toggle(hash);
+        if let Err(err) = self.reviewed.save(&self.root) {
+            self.toast(format!("Could not save reviewed mark: {err}"), true);
+            return;
+        }
+        self.dirty = true;
+        self.toast(
+            if marked {
+                "Marked reviewed"
+            } else {
+                "Marked unreviewed"
+            },
+            false,
+        );
+    }
+
+    fn jump_next_unreviewed_file(&mut self) {
+        let visible = self.visible_file_indices();
+        if visible.is_empty() {
+            return;
+        }
+        let cur_file = match self.selected_row() {
+            Some(Row::File { file })
+            | Some(Row::Line { file, .. })
+            | Some(Row::Note { file })
+            | Some(Row::Comment { file, .. }) => Some(file),
+            _ => None,
+        };
+        let start = cur_file
+            .and_then(|f| visible.iter().position(|&idx| idx == f))
+            .map(|pos| pos + 1)
+            .unwrap_or(0);
+        for offset in 0..visible.len() {
+            let idx = visible[(start + offset) % visible.len()];
+            if !self.is_file_reviewed(idx) {
+                if let Some(pos) = self
+                    .rows
+                    .iter()
+                    .position(|row| matches!(*row, Row::File { file } if file == idx))
+                {
+                    self.selected = pos;
+                    self.dirty = true;
+                }
+                return;
+            }
+        }
+        self.toast("All files reviewed", false);
+    }
+
     fn cycle_scope(&mut self, jobs: &mut Vec<Job>) {
         self.select_scope(self.scope.next_scope(), jobs);
     }
@@ -1079,674 +1295,7 @@ impl App {
         self.schedule_refresh(jobs);
     }
 
-    fn start_stage(&mut self, jobs: &mut Vec<Job>) {
-        let Some((file, hunk)) = self.hunk_at_selection() else {
-            self.toast("no hunk selected", true);
-            return;
-        };
-        if self.scope == Scope::LastCommit {
-            self.toast("accept applies to unreviewed changes only", true);
-            return;
-        }
-        let Some(change) = self.files.get(file) else {
-            return;
-        };
-        jobs.push(Job {
-            root: self.root.clone(),
-            scope: self.scope,
-            action: JobAction::Stage {
-                change: Box::new(change.clone()),
-                hunk,
-            },
-        });
-    }
-
-    fn available_unstaged_count(&self) -> usize {
-        Repo::open(&self.root)
-            .and_then(|repo| repo.changes(Scope::Unreviewed))
-            .map(|changes| changes.len())
-            .unwrap_or(self.unstaged_count)
-    }
-
-    /// Path list used for offline commit-message suggestions.
-    fn visible_paths(&self) -> Vec<String> {
-        if !self.files.is_empty() {
-            return self.files.iter().map(|file| file.path.clone()).collect();
-        }
-        Repo::open(&self.root)
-            .and_then(|repo| repo.staged_paths())
-            .unwrap_or_default()
-    }
-
-    fn start_stage_all(&mut self) {
-        let count = self.available_unstaged_count();
-        if count == 0 {
-            self.toast("Nothing left to stage", false);
-            return;
-        }
-        if let Some(name) = self.unignored_env_paths.first().cloned() {
-            self.prompt = Some(Prompt {
-                kind: PromptKind::ConfirmStageEnv {
-                    name,
-                    commit_after: true,
-                },
-                input: String::new(),
-            });
-            self.dirty = true;
-            return;
-        }
-        let paths = self.visible_paths();
-        self.prompt = Some(Prompt {
-            kind: PromptKind::ConfirmStageAllAndCommit {
-                count,
-                suggestion: suggest_commit_message(&self.root, Some(&paths)),
-            },
-            input: String::new(),
-        });
-        self.dirty = true;
-    }
-
-    /// `g`: ask for a commit message once the index is known to be non-empty.
-    pub fn open_commit_prompt(&mut self) {
-        let staged = match Repo::open(&self.root).and_then(|repo| repo.staged_file_count()) {
-            Ok(count) => count,
-            Err(_) => self.staged_count,
-        };
-        if staged == 0 {
-            self.toast("Nothing to commit", false);
-            return;
-        }
-        if let Some(name) = self.staged_unignored_env_paths.first().cloned() {
-            self.prompt = Some(Prompt {
-                kind: PromptKind::ConfirmCommitEnv { name },
-                input: String::new(),
-            });
-            self.dirty = true;
-            return;
-        }
-        self.staged_count = staged;
-        let paths = Repo::open(&self.root)
-            .and_then(|repo| repo.staged_paths())
-            .unwrap_or_default();
-        self.prompt = Some(Prompt {
-            kind: PromptKind::CommitMessage {
-                staged,
-                suggestion: suggest_commit_message(&self.root, Some(&paths)),
-            },
-            input: String::new(),
-        });
-        self.dirty = true;
-    }
-
-    fn start_branch_picker(&mut self, jobs: &mut Vec<Job>) {
-        if self.branches.is_empty() {
-            jobs.push(Job {
-                root: self.root.clone(),
-                scope: self.scope,
-                action: JobAction::ListBranches,
-            });
-        } else {
-            self.open_branch_picker_from_state();
-        }
-    }
-
-    fn open_branch_picker_from_state(&mut self) {
-        if self.branches.is_empty() {
-            self.toast("No local branches yet — create a commit first", false);
-            return;
-        }
-        if self.branches.len() == 1 {
-            self.toast(
-                format!("Only branch {} exists locally", self.branches[0]),
-                false,
-            );
-            return;
-        }
-        let selected = self
-            .current_branch
-            .as_deref()
-            .and_then(|cur| self.branches.iter().position(|b| b == cur))
-            .unwrap_or(0);
-        self.prompt = Some(Prompt {
-            kind: PromptKind::BranchPicker { selected },
-            input: String::new(),
-        });
-        self.dirty = true;
-    }
-
-    /// `P`: resolve the destination, then ask for an explicit yes.
-    pub fn open_push_prompt(&mut self) -> Vec<Job> {
-        let target = match self.push_target.clone() {
-            Some(Ok(target)) => target,
-            Some(Err(error)) => {
-                self.toast(error, true);
-                return Vec::new();
-            }
-            None => match Repo::open(&self.root).and_then(|repo| repo.push_preview()) {
-                Ok(target) => target,
-                Err(error) => {
-                    self.toast(error.friendly(), true);
-                    return Vec::new();
-                }
-            },
-        };
-        self.push_target = Some(Ok(target.clone()));
-        self.prompt = Some(Prompt {
-            kind: PromptKind::ConfirmPush { target },
-            input: String::new(),
-        });
-        self.dirty = true;
-        Vec::new()
-    }
-
-    /// `L`: flip the marker and the managed pre-push hook for this repository.
-    pub fn toggle_push_lock(&mut self) {
-        match crate::push_lock::toggle_push_lock(&self.root) {
-            Ok((locked, status)) => {
-                self.push_locked = locked;
-                self.hook_unsupported = crate::push_lock::has_unsupported_hook(&self.root);
-                self.toast(
-                    match (locked, status) {
-                        (true, crate::push_lock::HookStatus::UnsupportedHook) => {
-                            "Push locked — pre-push left untouched (not a shell hook)"
-                        }
-                        (true, _) => "Push locked — AI blocked (P still pushes)",
-                        (false, _) => "Push unlocked",
-                    },
-                    false,
-                );
-            }
-            Err(error) => self.toast(error.to_string(), true),
-        }
-    }
-
-    fn start_revert(&mut self) {
-        let Some((file, hunk)) = self.hunk_at_selection() else {
-            self.toast("no hunk selected", true);
-            return;
-        };
-        self.prompt = Some(Prompt {
-            kind: PromptKind::ConfirmRevert { file, hunk },
-            input: String::new(),
-        });
-        self.dirty = true;
-    }
-
-    fn start_undo(&mut self, jobs: &mut Vec<Job>) {
-        if self.undo_len == 0 && self.turn_rollback_stack.is_empty() {
-            self.toast("nothing to undo", true);
-            return;
-        }
-        jobs.push(Job {
-            root: self.root.clone(),
-            scope: self.scope,
-            action: JobAction::Undo,
-        });
-    }
-
-    fn on_undo_key(&mut self, jobs: &mut Vec<Job>) {
-        // Turn rollback undo has priority: if the top of the turn rollback
-        // stack holds a safety checkpoint, pressing `u` restores the
-        // pre-rollback working tree directly (no job needed — the worker
-        // thread does not own checkpoint plumbing).
-        if let Some(safety) = self.turn_rollback_stack.last().cloned() {
-            match self.undo_turn_roll_back(&safety) {
-                Ok(()) => jobs.push(Job {
-                    root: self.root.clone(),
-                    scope: self.scope,
-                    action: JobAction::Refresh,
-                }),
-                Err(error) => self.toast(format!("Undo rollback failed: {error}"), true),
-            }
-            return;
-        }
-        self.start_undo(jobs);
-    }
-
-    fn undo_turn_roll_back(&mut self, safety: &checkpoint::Checkpoint) -> Result<(), String> {
-        match crate::checkpoint::restore_tree_from_oid(&self.root, &safety.oid) {
-            Ok(()) => {
-                self.turn_rollback_stack.pop();
-                self.toast(
-                    format!(
-                        "Undone rollback — restored {}",
-                        safety.oid.chars().take(7).collect::<String>()
-                    ),
-                    false,
-                );
-                Ok(())
-            }
-            Err(e) => Err(e.to_string()),
-        }
-    }
-
-    fn save_turn_checkpoint(&mut self, jobs: &mut Vec<Job>) {
-        match crate::checkpoint::create_checkpoint(&self.root, "manual") {
-            Ok(Some(_checkpoint)) => {
-                self.toast("Checkpoint saved".to_string(), false);
-                // Refresh the diff so the Turn scope shows the new baseline.
-                jobs.push(Job {
-                    root: self.root.clone(),
-                    scope: Scope::Turn,
-                    action: JobAction::Refresh,
-                });
-            }
-            Ok(None) => {
-                self.toast("No checkpoint — repo busy".to_string(), true);
-            }
-            Err(e) => {
-                self.toast(format!("Checkpoint failed: {e}"), true);
-            }
-        }
-    }
-
-    fn start_roll_back(&mut self) {
-        let checkpoint = match crate::checkpoint::latest_checkpoint(&self.root) {
-            Ok(Some(cp)) => cp,
-            Ok(None) => {
-                self.toast("No turn checkpoint to roll back to".to_string(), true);
-                return;
-            }
-            Err(e) => {
-                self.toast(format!("Checkpoint error: {e}"), true);
-                return;
-            }
-        };
-        let short = checkpoint.oid.chars().take(7).collect::<String>();
-        self.prompt = Some(Prompt {
-            kind: PromptKind::ConfirmRollback { short_oid: short },
-            input: String::new(),
-        });
-        self.dirty = true;
-    }
-
-    fn perform_revert(&mut self, file: usize, hunk: usize, jobs: &mut Vec<Job>) {
-        let Some(change) = self.files.get(file) else {
-            return;
-        };
-        jobs.push(Job {
-            root: self.root.clone(),
-            scope: self.scope,
-            action: JobAction::Revert {
-                change: Box::new(change.clone()),
-                hunk,
-            },
-        });
-    }
-
-    fn perform_roll_back(&mut self, _short_oid: String, jobs: &mut Vec<Job>) {
-        let checkpoint = match crate::checkpoint::latest_checkpoint(&self.root) {
-            Ok(Some(cp)) => cp,
-            Ok(None) => {
-                self.toast("No turn checkpoint to roll back to".to_string(), true);
-                return;
-            }
-            Err(e) => {
-                self.toast(format!("Checkpoint error: {e}"), true);
-                return;
-            }
-        };
-        match crate::checkpoint::rollback_to_checkpoint(&self.root, &checkpoint.oid) {
-            Ok(safety_oid) => {
-                // Re-read the checkpoint to get the full Checkpoint struct with
-                // the safety oid. We store the safety checkpoint on the undo stack.
-                let safety_cp = checkpoint::Checkpoint {
-                    oid: safety_oid,
-                    tree_oid: String::new(),
-                    ref_name: String::new(),
-                    timestamp_ms: 0,
-                    label: "undo".to_string(),
-                };
-                self.turn_rollback_stack.push(safety_cp);
-                self.toast("Rolled back turn — press u to undo".to_string(), false);
-                // Refresh diff to show the rolled-back state.
-                jobs.push(Job {
-                    root: self.root.clone(),
-                    scope: self.scope,
-                    action: JobAction::Refresh,
-                });
-            }
-            Err(e) => {
-                self.toast(format!("Rollback failed: {e}"), true);
-            }
-        }
-    }
-
-    fn on_prompt_key(&mut self, key: KeyEvent, jobs: &mut Vec<Job>) {
-        let Some(mut prompt) = self.prompt.take() else {
-            return;
-        };
-        let mut keep = true;
-        match prompt.kind.clone() {
-            PromptKind::Note => match key.code {
-                KeyCode::Esc => keep = false,
-                KeyCode::Enter => {
-                    keep = false;
-                    let note = prompt.input.trim().to_string();
-                    let note = if note.is_empty() { None } else { Some(note) };
-                    self.copy_selection(note);
-                }
-                KeyCode::Backspace => {
-                    prompt.input.pop();
-                }
-                KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    prompt.input.push(ch);
-                }
-                _ => {}
-            },
-            PromptKind::ReviewComment { file, hunk } => match key.code {
-                KeyCode::Esc => keep = false,
-                KeyCode::Enter => {
-                    keep = false;
-                    self.commit_review_comment(file, hunk, &prompt.input);
-                }
-                KeyCode::Backspace => {
-                    prompt.input.pop();
-                }
-                KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    prompt.input.push(ch);
-                }
-                _ => {}
-            },
-            PromptKind::ConfirmRevert { file, hunk } => match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => {
-                    keep = false;
-                    self.perform_revert(file, hunk, jobs);
-                }
-                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
-                _ => {}
-            },
-            PromptKind::ConfirmRollback { ref short_oid } => match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => {
-                    keep = false;
-                    self.perform_roll_back(short_oid.clone(), jobs);
-                }
-                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
-                _ => {}
-            },
-            PromptKind::CommitMessage {
-                staged: _,
-                ref suggestion,
-            } => match key.code {
-                KeyCode::Esc => keep = false,
-                KeyCode::Tab | KeyCode::Right if prompt.input.is_empty() => {
-                    prompt.input = suggestion.clone();
-                }
-                KeyCode::Enter => {
-                    let message = prompt.input.trim().to_string();
-                    if message.is_empty() {
-                        self.toast("Commit message required", true);
-                    } else {
-                        keep = false;
-                        jobs.push(Job {
-                            root: self.root.clone(),
-                            scope: self.scope,
-                            action: JobAction::Commit { message },
-                        });
-                    }
-                }
-                KeyCode::Backspace => {
-                    prompt.input.pop();
-                }
-                KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    prompt.input.push(ch);
-                }
-                _ => {}
-            },
-            PromptKind::ConfirmStageAllAndCommit {
-                count,
-                ref suggestion,
-            } => match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => {
-                    keep = false;
-                    jobs.push(Job {
-                        root: self.root.clone(),
-                        scope: self.scope,
-                        action: JobAction::StageAll,
-                    });
-                    self.prompt = Some(Prompt {
-                        kind: PromptKind::CommitMessage {
-                            staged: count,
-                            suggestion: suggestion.clone(),
-                        },
-                        input: String::new(),
-                    });
-                }
-                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
-                _ => {}
-            },
-            PromptKind::ConfirmPush { .. } => match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => {
-                    keep = false;
-                    jobs.push(Job {
-                        root: self.root.clone(),
-                        scope: self.scope,
-                        action: JobAction::Push,
-                    });
-                }
-                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
-                _ => {}
-            },
-            PromptKind::BranchPicker { mut selected } => match key.code {
-                KeyCode::Esc => keep = false,
-                KeyCode::Up | KeyCode::Char('k') => {
-                    if !self.branches.is_empty() {
-                        selected = (selected + self.branches.len() - 1) % self.branches.len();
-                    }
-                    prompt.kind = PromptKind::BranchPicker { selected };
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    if !self.branches.is_empty() {
-                        selected = (selected + 1) % self.branches.len();
-                    }
-                    prompt.kind = PromptKind::BranchPicker { selected };
-                }
-                KeyCode::Char(ch) if ('1'..='9').contains(&ch) => {
-                    let idx = (ch as usize) - ('1' as usize);
-                    if idx < self.branches.len() {
-                        selected = idx;
-                    }
-                    prompt.kind = PromptKind::BranchPicker { selected };
-                }
-                KeyCode::Enter => {
-                    keep = false;
-                    if let Some(target) = self.branches.get(selected).cloned() {
-                        if self.current_branch.as_deref() == Some(target.as_str()) {
-                            self.toast(format!("Already on {target}"), false);
-                        } else {
-                            jobs.push(Job {
-                                root: self.root.clone(),
-                                scope: self.scope,
-                                action: JobAction::SwitchBranch {
-                                    target,
-                                    carry_changes: false,
-                                },
-                            });
-                        }
-                    }
-                }
-                _ => {}
-            },
-            PromptKind::ConfirmCarryBranch { ref target } => match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => {
-                    keep = false;
-                    jobs.push(Job {
-                        root: self.root.clone(),
-                        scope: self.scope,
-                        action: JobAction::SwitchBranch {
-                            target: target.clone(),
-                            carry_changes: true,
-                        },
-                    });
-                }
-                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
-                _ => {}
-            },
-            PromptKind::ConfirmStageEnv { commit_after, .. } => match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => {
-                    jobs.push(Job {
-                        root: self.root.clone(),
-                        scope: self.scope,
-                        action: JobAction::StageAll,
-                    });
-                    if commit_after {
-                        let count = self.available_unstaged_count().max(1);
-                        let paths = self.visible_paths();
-                        self.prompt = Some(Prompt {
-                            kind: PromptKind::CommitMessage {
-                                staged: count,
-                                suggestion: suggest_commit_message(&self.root, Some(&paths)),
-                            },
-                            input: String::new(),
-                        });
-                    }
-                    keep = false;
-                }
-                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
-                _ => {}
-            },
-            PromptKind::ConfirmCommitEnv { .. } => match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => {
-                    let staged = self.staged_count.max(1);
-                    let paths = Repo::open(&self.root)
-                        .and_then(|repo| repo.staged_paths())
-                        .unwrap_or_default();
-                    self.prompt = Some(Prompt {
-                        kind: PromptKind::CommitMessage {
-                            staged,
-                            suggestion: suggest_commit_message(&self.root, Some(&paths)),
-                        },
-                        input: String::new(),
-                    });
-                    keep = false;
-                }
-                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => keep = false,
-                _ => {}
-            },
-        }
-        if keep {
-            self.prompt = Some(prompt);
-        }
-        self.dirty = true;
-    }
-
-    /// Target `path:range` label for the review-comment prompt in the footer.
-    pub fn prompt_target_label(&self, file: usize, hunk: usize) -> Option<String> {
-        let change = self.files.get(file)?;
-        let hunk_data = change.hunks.get(hunk)?;
-        let (start, end) = hunk_line_range(hunk_data);
-        Some(format!("{}:{}", change.path, format_line_range(start, end)))
-    }
-
-    fn start_review_comment(&mut self) {
-        let Some((file, hunk)) = self.hunk_at_selection() else {
-            self.toast("no hunk selected", true);
-            return;
-        };
-        let Some(change) = self.files.get(file) else {
-            return;
-        };
-        let Some(hunk_data) = change.hunks.get(hunk) else {
-            return;
-        };
-        let existing = self
-            .review_queue
-            .get_for_hunk(&self.root, &change.path, &hunk_data.header())
-            .into_iter()
-            .next()
-            .map(|c| c.comment_text)
-            .unwrap_or_default();
-        self.prompt = Some(Prompt {
-            kind: PromptKind::ReviewComment { file, hunk },
-            input: existing,
-        });
-    }
-
-    fn commit_review_comment(&mut self, file: usize, hunk: usize, raw: &str) {
-        let Some(change) = self.files.get(file) else {
-            return;
-        };
-        let Some(hunk_data) = change.hunks.get(hunk) else {
-            return;
-        };
-        let header = hunk_data.header();
-        let (start_line, end_line) = hunk_line_range(hunk_data);
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            let had_existing = !self
-                .review_queue
-                .get_for_hunk(&self.root, &change.path, &header)
-                .is_empty();
-            self.review_queue
-                .remove(&change.path, &header, start_line, end_line);
-            self.rebuild_rows();
-            if had_existing {
-                self.toast("Removed review comment", false);
-            }
-            return;
-        }
-        let snippet = hunk_patch(change, hunk).unwrap_or_default();
-        self.review_queue.upsert(crate::review::ReviewComment {
-            repo: self.root.clone(),
-            file_path: change.path.clone(),
-            hunk_header: header,
-            start_line,
-            end_line,
-            snippet,
-            comment_text: trimmed.to_string(),
-        });
-        self.rebuild_rows();
-        self.toast(
-            format!("Queued review comment ({})", self.review_queue.count()),
-            false,
-        );
-    }
-
-    fn clear_review_comments(&mut self) {
-        let count = self.review_queue.count_for_repo(&self.root);
-        self.review_queue.clear(&self.root);
-        self.rebuild_rows();
-        self.toast(format!("Cleared {count} review comments"), false);
-    }
-
-    fn send_review_comments(&mut self) {
-        let count = self.review_queue.count();
-        let Some(prompt) = self.review_queue.format_review_prompt() else {
-            self.toast("No queued comments — press m on a hunk to add one", false);
-            return;
-        };
-        let env = crate::session::EnvSnapshot::from_process();
-        match crate::launcher::send_to_agent_pane(&self.terminal, &prompt, &env) {
-            Ok(crate::launcher::SendOutcome::SentToPane) => {
-                self.review_queue.clear_all();
-                self.rebuild_rows();
-                self.toast(format!("Sent {count} comments to agent"), false);
-            }
-            Ok(crate::launcher::SendOutcome::CopiedToClipboard) => {
-                self.review_queue.clear_all();
-                self.rebuild_rows();
-                self.toast(
-                    format!("Copied {count} comments — press Ctrl+V in agent"),
-                    false,
-                );
-            }
-            Err(err) => match clipboard::copy(&prompt) {
-                Ok(_) => {
-                    self.review_queue.clear_all();
-                    self.rebuild_rows();
-                    self.toast(
-                        format!("Copied {count} comments — press Ctrl+V in agent"),
-                        false,
-                    );
-                }
-                Err(copy_err) => {
-                    self.toast(format!("send failed: {err} ({copy_err})"), true);
-                }
-            },
-        }
-    }
-
-    fn copy_selection(&mut self, note: Option<String>) {
+    pub(super) fn copy_selection(&mut self, note: Option<String>) {
         let Some((file, hunk)) = self.hunk_at_selection() else {
             self.toast("no hunk selected", true);
             return;
@@ -1799,6 +1348,8 @@ impl App {
         self.current_branch = output.current_branch;
         self.unignored_env_paths = output.unignored_env_paths;
         self.staged_unignored_env_paths = output.staged_unignored_env_paths;
+        self.latest_turn_label = output.latest_turn_label;
+        self.latest_turn_oid = output.latest_turn_oid;
         if let Some(error) = output.error {
             self.toast(error, true);
         } else if let Some(message) = output.message {
@@ -2071,6 +1622,7 @@ impl App {
         self.rows.clear();
         self.display.clear();
         self.previous.clear();
+        self.search_query = None;
         self.head = None;
         self.head_changed_at = None;
         self.committed = None;
@@ -2078,6 +1630,7 @@ impl App {
         self.push_locked = crate::push_lock::is_push_locked(&self.root);
         self.hooks_path_custom = crate::push_lock::uses_custom_hooks_path(&self.root);
         self.hook_unsupported = crate::push_lock::has_unsupported_hook(&self.root);
+        self.reviewed = crate::reviewed::ReviewedStore::load(&self.root);
         self.staged_count = 0;
         self.unstaged_count = 0;
         self.ahead_count = 0;
@@ -2086,6 +1639,9 @@ impl App {
         self.current_branch = None;
         self.unignored_env_paths.clear();
         self.staged_unignored_env_paths.clear();
+        self.turn_checkpoints.clear();
+        self.latest_turn_label = None;
+        self.latest_turn_oid = None;
         self.lock_box = None;
         self.staged_box = None;
         self.push_box = None;
@@ -2100,7 +1656,7 @@ impl App {
     }
 }
 
-fn hunk_line_range(hunk: &Hunk) -> (usize, usize) {
+pub(super) fn hunk_line_range(hunk: &Hunk) -> (usize, usize) {
     let start = hunk
         .lines
         .iter()
@@ -2116,7 +1672,7 @@ fn hunk_line_range(hunk: &Hunk) -> (usize, usize) {
     (start, end)
 }
 
-fn format_line_range(start: usize, end: usize) -> String {
+pub(super) fn format_line_range(start: usize, end: usize) -> String {
     if start == end {
         start.to_string()
     } else {

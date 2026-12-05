@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tinydiff::git::{FileStatus, Repo, Scope};
-use tinydiff::patch::{hunk_patch, revert_hunk, stage_hunk, undo_last, PatchError, UndoStack};
+use tinydiff::patch::{
+    hunk_patch, revert_hunk, stage_hunk, undo_last, unstage_hunk, PatchError, UndoStack,
+};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -544,4 +546,44 @@ fn scanning_works_from_a_subdirectory() {
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].path, "src/deep/app.rs");
     assert_eq!(files[0].added(), 1);
+}
+
+#[test]
+fn staged_scope_lists_only_staged_hunks_and_unstage_reverses_one_hunk() {
+    let working = TestRepo::new("staged-scope");
+    let mut lines: Vec<String> = (1..=30).map(|n| format!("line {n}")).collect();
+    working.write("notes.txt", &(lines.join("\n") + "\n"));
+    working.commit("base");
+
+    lines[1] = "line 2 staged".to_string();
+    lines[25] = "line 26 unstaged".to_string();
+    let edited = lines.join("\n") + "\n";
+    working.write("notes.txt", &edited);
+
+    let repo = working.repo();
+    let unreviewed = repo.changes(Scope::Unreviewed).expect("unreviewed");
+    assert_eq!(unreviewed[0].hunks.len(), 2);
+
+    stage_hunk(&repo, &unreviewed[0], 0).expect("stage first hunk");
+
+    let staged = repo.changes(Scope::Staged).expect("staged");
+    assert_eq!(staged.len(), 1);
+    assert_eq!(staged[0].hunks.len(), 1);
+    assert_eq!(staged[0].added(), 1);
+
+    let still_unreviewed = repo
+        .changes(Scope::Unreviewed)
+        .expect("unreviewed after stage");
+    assert_eq!(still_unreviewed[0].hunks.len(), 1);
+
+    unstage_hunk(&repo, &staged[0], 0).expect("unstage first hunk");
+    assert!(repo
+        .changes(Scope::Staged)
+        .expect("staged after unstage")
+        .is_empty());
+    let restored_unreviewed = repo
+        .changes(Scope::Unreviewed)
+        .expect("unreviewed after unstage");
+    assert_eq!(restored_unreviewed[0].hunks.len(), 2);
+    assert_eq!(working.read("notes.txt"), edited);
 }
