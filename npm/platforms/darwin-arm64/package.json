@@ -1,10 +1,16 @@
 {
   "name": "@tinydiff/darwin-arm64",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "tinydiff prebuilt binary for macOS Apple Silicon",
-  "os": ["darwin"],
-  "cpu": ["arm64"],
-  "files": ["bin/tinydiff"],
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "bin/tinydiff"
+  ],
   "preferUnplugged": true,
   "license": "MIT",
   "repository": {

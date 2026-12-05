@@ -111,6 +111,9 @@ pub struct FileChange {
     pub hunks: Vec<Hunk>,
     /// Placeholder note for binary / too-large / untracked rows.
     pub note: Option<String>,
+    /// `true` when this file's bytes are not valid UTF-8, so the captured
+    /// patch could only be replayed lossily: stage/revert are refused.
+    pub non_utf8: bool,
 }
 
 impl FileChange {
@@ -321,7 +324,7 @@ impl Repo {
     /// Open the repository containing `start`.
     pub fn open<P: AsRef<Path>>(start: P) -> Result<Self, GitError> {
         let start = start.as_ref();
-        let output = git_command(start)
+        let output = crate::gitcmd::command(start)
             .args(["rev-parse", "--show-toplevel"])
             .output()
             .map_err(GitError::Spawn)?;
@@ -395,7 +398,7 @@ impl Repo {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = git_command(&self.root);
+        let mut command = crate::gitcmd::command(&self.root);
         command.args(args);
         command
     }
@@ -672,22 +675,22 @@ impl Repo {
 
     /// Changed files + hunks for `scope`.
     pub fn changes(&self, scope: Scope) -> Result<Vec<FileChange>, GitError> {
+        let head = self.head_oid()?;
         let mut changes = match scope {
             // Unstaged worktree changes only; untracked listed separately.
             Scope::Unreviewed => self.diff(None, None, false)?,
             // Staged + unstaged vs `HEAD`; empty tree when `HEAD` is unborn.
             Scope::All => {
-                let base = if self.head_oid().ok().flatten().is_some() {
-                    "HEAD"
-                } else {
-                    EMPTY_TREE
-                };
+                let base = if head.is_some() { "HEAD" } else { EMPTY_TREE };
                 self.diff(Some(base), None, true)?
             }
             Scope::LastCommit => self.last_commit()?,
             Scope::Turn => self.turn_changes()?,
         };
-        if scope == Scope::Unreviewed {
+        // `All` diffs against the empty tree on an unborn `HEAD`, which only
+        // lists tracked files: add the untracked ones so a fresh repository
+        // is not blank in that scope on day one.
+        if scope == Scope::Unreviewed || (scope == Scope::All && head.is_none()) {
             changes.extend(self.untracked()?);
         }
         if scope == Scope::Turn {
@@ -734,6 +737,7 @@ impl Repo {
                         "No turn checkpoint yet — start a prompt or press s to snapshot"
                             .to_string(),
                     ),
+                    non_utf8: false,
                 }])
             }
             Some(checkpoint) => self.diff(Some(checkpoint.oid.as_str()), None, false),
@@ -770,14 +774,18 @@ impl Repo {
         to: Option<&str>,
         _staged_too: bool,
     ) -> Result<Vec<FileChange>, GitError> {
-        let unified = format!("-U{CONTEXT_LINES}");
         let mut owned: Vec<String> = vec![
             "diff".to_string(),
             "--no-color".to_string(),
             "--no-ext-diff".to_string(),
             "-M".to_string(),
-            unified,
         ];
+        owned.extend(
+            crate::gitcmd::DIFF_OPTIONS
+                .iter()
+                .map(|option| (*option).to_string()),
+        );
+        owned.push(format!("-U{CONTEXT_LINES}"));
         if let Some(base) = from {
             owned.push(base.to_string());
         }
@@ -785,8 +793,16 @@ impl Repo {
             owned.push(to.to_string());
         }
         let args: Vec<&str> = owned.iter().map(String::as_str).collect();
-        let out = self.git(&args)?;
-        Ok(self.apply_guards(parse_diff(&out)))
+        let output = self.command(&args).output().map_err(GitError::Spawn)?;
+        if !output.status.success() {
+            return Err(GitError::Git {
+                args: owned,
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            });
+        }
+        let mut changes = self.apply_guards(parse_diff(&String::from_utf8_lossy(&output.stdout)));
+        mark_non_utf8(&mut changes, &output.stdout);
+        Ok(changes)
     }
 
     /// Binary + `> MAX_FILE_BYTES` tracked files become placeholder rows.
@@ -851,6 +867,7 @@ impl Repo {
                 header,
                 hunks: Vec::new(),
                 note: Some("file too large · skipped".to_string()),
+                non_utf8: false,
             };
         }
         let bytes = std::fs::read(&full).unwrap_or_default();
@@ -862,8 +879,10 @@ impl Repo {
                 header,
                 hunks: Vec::new(),
                 note: Some("binary file".to_string()),
+                non_utf8: false,
             };
         }
+        let non_utf8 = std::str::from_utf8(&bytes).is_err();
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let all_lines: Vec<&str> = split_lines(&text);
         let no_newline = !text.is_empty() && !text.ends_with('\n');
@@ -908,21 +927,9 @@ impl Repo {
             } else {
                 None
             },
+            non_utf8,
         }
     }
-}
-
-/// Shared Git invocation hardening: always repo-rooted, quoted paths off, and
-/// no interactive credential prompt.
-fn git_command(root: &Path) -> Command {
-    let mut command = Command::new("git");
-    command
-        .current_dir(root)
-        .arg("-c")
-        .arg("core.quotepath=false")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null());
-    command
 }
 
 fn is_doc(path: &str) -> bool {
@@ -987,6 +994,34 @@ pub fn suggest_commit_message(root: &Path, paths: Option<&[String]>) -> String {
 
 fn is_binary(bytes: &[u8]) -> bool {
     bytes.iter().take(8192).any(|byte| *byte == 0)
+}
+
+/// Flag every parsed change whose raw diff section is not valid UTF-8: the
+/// section was decoded lossily, so its patch can never be replayed byte-exact.
+fn mark_non_utf8(changes: &mut [FileChange], output: &[u8]) {
+    let sections = split_sections(output);
+    for (change, section) in changes.iter_mut().zip(sections) {
+        change.non_utf8 = std::str::from_utf8(section).is_err();
+    }
+}
+
+/// Raw `diff --git` sections of a diff output, in output order.
+fn split_sections(output: &[u8]) -> Vec<&[u8]> {
+    const MARKER: &[u8] = b"diff --git ";
+    let mut starts: Vec<usize> = Vec::new();
+    let mut position = 0usize;
+    for line in output.split_inclusive(|byte| *byte == b'\n') {
+        if line.starts_with(MARKER) {
+            starts.push(position);
+        }
+        position += line.len();
+    }
+    let mut sections = Vec::with_capacity(starts.len());
+    for (index, start) in starts.iter().enumerate() {
+        let end = starts.get(index + 1).copied().unwrap_or(output.len());
+        sections.push(&output[*start..end]);
+    }
+    sections
 }
 
 fn split_lines(text: &str) -> Vec<&str> {
@@ -1094,6 +1129,7 @@ fn parse_diff(output: &str) -> Vec<FileChange> {
             header,
             hunks,
             note,
+            non_utf8: false,
         });
 
         i = k.max(j).max(i + 1);

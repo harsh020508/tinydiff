@@ -6,6 +6,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
@@ -21,6 +22,20 @@ use crate::watcher::{self, FocusWatch};
 
 /// UI wake-up interval for pulse, flash and toast expiry.
 pub const TICK: Duration = Duration::from_millis(60);
+
+/// Set once SIGTERM/SIGHUP asks the rail to stop.
+static TERMINATE: AtomicBool = AtomicBool::new(false);
+
+/// Ask [`run`] to return at the next tick. Called from the signal handler,
+/// which may only touch atomics.
+pub fn request_terminate() {
+    TERMINATE.store(true, Ordering::Relaxed);
+}
+
+/// `true` once a termination signal arrived.
+pub fn terminate_requested() -> bool {
+    TERMINATE.load(Ordering::Relaxed)
+}
 
 /// Messages delivered to the UI thread.
 pub enum Event {
@@ -133,7 +148,9 @@ pub fn run(app: &mut App, terminal: &mut DefaultTerminal) -> io::Result<()> {
         if redraw {
             terminal.draw(|frame| ui::draw(frame, app))?;
         }
-        if app.should_quit() {
+        // The signal handler only sets a flag, so a `kill` of the rail still
+        // returns through the normal path that restores the terminal.
+        if app.should_quit() || terminate_requested() {
             break;
         }
         redraw = match receiver.recv_timeout(TICK) {

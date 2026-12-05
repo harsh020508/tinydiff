@@ -665,6 +665,19 @@ fn driver_runs_every_signal_contract_and_reports_configs() {
 }
 
 #[test]
+fn guard_coverage_is_honest_about_hook_only_adapters() {
+    for id in ["claude", "opencode", "gemini", "qwen"] {
+        assert!(agents::guard_is_full(id), "{id} sees every command");
+    }
+    for id in ["codex", "copilot", "cursor", "droid", "cline", "shell"] {
+        assert!(
+            !agents::guard_is_full(id),
+            "{id} only has the pre-push hook + run shim"
+        );
+    }
+}
+
+#[test]
 fn p1_preserves_key_order_indent_backup_and_jsonc_safety() {
     let home = temp_home("p1-json");
     let ctx = context(&home);

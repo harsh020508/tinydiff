@@ -72,6 +72,7 @@ fn auth_file() -> FileChange {
             ],
         )],
         note: None,
+        non_utf8: false,
     }
 }
 
@@ -102,6 +103,7 @@ fn route_file() -> FileChange {
             ],
         )],
         note: None,
+        non_utf8: false,
     }
 }
 
@@ -120,6 +122,7 @@ fn long_line_file() -> FileChange {
             vec![diff_line(LineKind::Add, None, Some(1), &content)],
         )],
         note: None,
+        non_utf8: false,
     }
 }
 

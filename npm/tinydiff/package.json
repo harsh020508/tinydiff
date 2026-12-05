@@ -1,6 +1,6 @@
 {
   "name": "@tinydiff/cli",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Live git diff rail for CLI coding agents: review, commit and lock pushes from your terminal",
   "bin": {
     "tinydiff": "bin/tinydiff.js"
@@ -16,12 +16,12 @@
     "node": ">=18"
   },
   "optionalDependencies": {
-    "@tinydiff/darwin-arm64": "0.1.0",
-    "@tinydiff/darwin-x64": "0.1.0",
-    "@tinydiff/linux-x64": "0.1.0",
-    "@tinydiff/linux-arm64": "0.1.0",
-    "@tinydiff/win32-arm64": "0.1.0",
-    "@tinydiff/win32-x64": "0.1.0"
+    "@tinydiff/darwin-arm64": "0.1.1",
+    "@tinydiff/darwin-x64": "0.1.1",
+    "@tinydiff/linux-x64": "0.1.1",
+    "@tinydiff/linux-arm64": "0.1.1",
+    "@tinydiff/win32-arm64": "0.1.1",
+    "@tinydiff/win32-x64": "0.1.1"
   },
   "keywords": [
     "diff",
