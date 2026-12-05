@@ -77,14 +77,8 @@ fn epoch_ms() -> u128 {
 }
 
 fn git_cmd(repo_root: &Path, args: &[&str], index_file: Option<&Path>) -> Command {
-    let mut cmd = Command::new("git");
-    cmd.current_dir(repo_root)
-        .arg("-c")
-        .arg("core.quotepath=false")
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let mut cmd = crate::gitcmd::command(repo_root);
+    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(index) = index_file {
         cmd.env("GIT_INDEX_FILE", index);
     }

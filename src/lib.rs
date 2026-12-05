@@ -21,6 +21,8 @@
 //!   and command guard, and [`terminal_colors`] detects terminal appearance.
 //! - [`theme`] resolves live palettes (including generated upstream themes)
 //!   from agent config and OSC 11 replies.
+//! - [`gitcmd`] is the one `git` command builder every call site starts from,
+//!   so diff prefixes, index locking and locale noise cannot regress locally.
 
 pub mod agents;
 pub mod app;
@@ -28,6 +30,7 @@ pub mod checkpoint;
 pub mod clipboard;
 pub mod event;
 pub mod git;
+pub mod gitcmd;
 pub mod highlight;
 pub mod launcher;
 pub mod patch;

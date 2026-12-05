@@ -4,8 +4,26 @@ All notable changes to `tinydiff` will be documented in this file.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-03
+
 ### Fixed
 
+- `tinydiff doctor` reports adapters Push Lock only reaches through the
+  `pre-push` hook and the `tinydiff run` shim as `part` instead of `ok`, and
+  the session directory is created `0700`, refusing a pre-existing one owned by
+  another user on the shared temp-dir fallback (B7).
+- Non-UTF-8 files are refused by hunk revert/stage with a clear "not valid
+  UTF-8" message instead of the misleading "file changed" toast, and a
+  rejected `git apply` is reported as a patch failure rather than a race
+  (B3, R4).
+- `All (HEAD)` lists untracked files in a repository without commits, so a
+  fresh repo is no longer blank in that scope on its first day (B4).
+- Quitting, panicking and killing the rail now share one terminal-restore
+  function that disables focus reporting and mouse capture, and SIGTERM/SIGHUP
+  stop the rail instead of leaving its pane tracking the mouse (B5).
+- Hunk revert/stage works with `diff.noprefix=true` and paths stay plain with
+  `diff.mnemonicPrefix=true`: `git diff` now runs with explicit
+  `--src-prefix=a/` / `--dst-prefix=b/` and `--no-textconv` flags (B1, B2).
 - Push Lock now works in linked worktrees: the marker, allow file and managed
   `pre-push` hook live in the common git directory, so one lock covers the main
   checkout and every worktree of the repository.
@@ -34,6 +52,13 @@ All notable changes to `tinydiff` will be documented in this file.
 
 ### Changed
 
+- The release workflow now regenerates the Homebrew formula from the
+  published checksums and commits it to the tap, skipping with a warning
+  when `HOMEBREW_TAP_TOKEN` is absent (D2).
+- Every `git` invocation goes through one shared command builder, which sets
+  `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`, `core.quotepath=false` and
+  `LC_ALL=C`, so background reads no longer take the agent's index lock and
+  parsed output is never localized (R3, B6).
 - README drops the stale binary-size and test-count claims and the unused demo
   placeholder, and documents the installer setup flag and the real Push Lock
   limits. SECURITY.md gains supported versions, a response timeline and the new

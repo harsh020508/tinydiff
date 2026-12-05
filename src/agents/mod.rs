@@ -1108,6 +1108,8 @@ pub fn run_uninstall(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckStatus {
     Ok,
+    /// Configured, but Push Lock only sees part of the adapter's commands.
+    Partial,
     Warn,
     Fail,
 }
@@ -1150,6 +1152,12 @@ pub fn guard_coverage(id: &str) -> &'static str {
         "shell" => "pre-push hook + run shim",
         _ => "pre-push hook + run shim (no documented pre-tool hook)",
     }
+}
+
+/// `true` when Push Lock sees every command the adapter runs, not only a
+/// `git push` typed into a shell the `tinydiff run` shim intercepts.
+pub fn guard_is_full(id: &str) -> bool {
+    matches!(id, "claude" | "opencode" | "gemini" | "qwen")
 }
 
 fn check(name: impl Into<String>, status: CheckStatus, detail: impl Into<String>) -> Check {
@@ -1229,7 +1237,10 @@ pub fn run_doctor(ctx: &AdapterContext, env: &EnvSnapshot, cwd: &Path) -> Doctor
         ));
     }
 
-    match std::process::Command::new("git").arg("--version").output() {
+    match crate::gitcmd::command(std::path::Path::new("."))
+        .arg("--version")
+        .output()
+    {
         Ok(output) if output.status.success() => {
             let version = String::from_utf8_lossy(&output.stdout)
                 .lines()
@@ -1282,9 +1293,14 @@ pub fn run_doctor(ctx: &AdapterContext, env: &EnvSnapshot, cwd: &Path) -> Doctor
         ));
     }
     for adapter in all() {
+        let status = if guard_is_full(adapter.id()) {
+            CheckStatus::Ok
+        } else {
+            CheckStatus::Partial
+        };
         checks.push(check(
             format!("push guard {}", adapter.id()),
-            CheckStatus::Ok,
+            status,
             guard_coverage(adapter.id()),
         ));
     }

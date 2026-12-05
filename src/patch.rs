@@ -96,6 +96,17 @@ pub enum PatchError {
     StaleHunk {
         path: String,
     },
+    /// The file's bytes are not valid UTF-8, so the captured patch could only
+    /// be replayed lossily: the action is refused with a direct-git hint.
+    NonUtf8 {
+        path: String,
+    },
+    /// `git apply` rejected the synthesised patch for a reason other than a
+    /// stale pre-image (that stays [`PatchError::StaleHunk`]).
+    PatchRejected {
+        path: String,
+        reason: String,
+    },
     /// No persisted journal entry matches the requested id.
     JournalMissing {
         id: String,
@@ -119,6 +130,15 @@ impl fmt::Display for PatchError {
             PatchError::StaleHunk { path } => {
                 write!(f, "{path} changed, refreshed (revert skipped)")
             }
+            PatchError::NonUtf8 { path } => {
+                write!(
+                    f,
+                    "{path} is not valid UTF-8 — stage or revert it with git directly"
+                )
+            }
+            PatchError::PatchRejected { path, reason } => {
+                write!(f, "cannot apply the hunk to {path}: {reason}")
+            }
             PatchError::JournalMissing { id } => {
                 write!(f, "no undo journal entry `{id}`")
             }
@@ -135,6 +155,8 @@ impl std::error::Error for PatchError {
             | PatchError::IncompleteDiff(_)
             | PatchError::PartialUntracked { .. }
             | PatchError::StaleHunk { .. }
+            | PatchError::NonUtf8 { .. }
+            | PatchError::PatchRejected { .. }
             | PatchError::JournalMissing { .. } => None,
         }
     }
@@ -187,6 +209,33 @@ pub fn hunk_patch(change: &FileChange, index: usize) -> Result<String, PatchErro
     Ok(patch)
 }
 
+/// Refuse a hunk whose captured bytes were decoded lossily: replaying the
+/// `U+FFFD` replacement would never match the file on disk.
+fn ensure_utf8(change: &FileChange) -> Result<(), PatchError> {
+    if change.non_utf8 {
+        return Err(PatchError::NonUtf8 {
+            path: change.path.clone(),
+        });
+    }
+    Ok(())
+}
+
+/// A rejected `git apply` is a patch failure, not a stale-file race.
+fn rejected(change: &FileChange, error: GitError) -> PatchError {
+    match error {
+        GitError::Git { stderr, .. } => PatchError::PatchRejected {
+            path: change.path.clone(),
+            reason: stderr
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .unwrap_or("git apply rejected the hunk")
+                .to_string(),
+        },
+        other => PatchError::Git(other),
+    }
+}
+
 fn has_patch_header(header: &[String]) -> bool {
     let has_minus = header
         .iter()
@@ -207,6 +256,7 @@ pub fn stage_hunk(
     change: &FileChange,
     index: usize,
 ) -> Result<AppliedHunk, PatchError> {
+    ensure_utf8(change)?;
     let patch = hunk_patch(change, index)?;
     if change.status == FileStatus::Untracked {
         repo.git(&["add", "--", change.path.as_str()])?;
@@ -214,7 +264,8 @@ pub fn stage_hunk(
         repo.git_with_stdin(
             &["apply", "--cached", "--unidiff-zero", "-"],
             patch.as_bytes(),
-        )?;
+        )
+        .map_err(|error| rejected(change, error))?;
     }
     Ok(AppliedHunk {
         path: change.path.clone(),
@@ -234,6 +285,7 @@ pub fn revert_hunk(
     index: usize,
     undo: &mut UndoStack,
 ) -> Result<AppliedHunk, PatchError> {
+    ensure_utf8(change)?;
     if change.status == FileStatus::Untracked {
         ensure_full_new_file(repo, change, index)?;
     }
@@ -513,6 +565,7 @@ mod tests {
             ],
             hunks: vec![hunk(3), hunk(27)],
             note: None,
+            non_utf8: false,
         }
     }
 
