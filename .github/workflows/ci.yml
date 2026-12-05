@@ -64,6 +64,19 @@ jobs:
         uses: raven-actions/actionlint@3d39aea434753780c3b3d4a1a31c854b4dbf49d7 # v2
       - name: Lint shell scripts
         run: shellcheck scripts/*.sh assets/*.sh
+      - name: Installer contract tests (offline)
+        run: sh scripts/install-test.sh
+      - name: Parse the PowerShell installer
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path "scripts/install.ps1"), [ref]$null, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.Message }
+            exit 1
+          }
+          Write-Host "scripts/install.ps1 parses"
 
   msrv:
     name: msrv (1.88)

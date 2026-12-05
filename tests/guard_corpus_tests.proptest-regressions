@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 14ecb259f07acb93af6223fabb7abfa7aa8ebff3d5edfb2a5a0205f04d9a6398 # shrinks to prefix = "\"", suffix = "", inner = "git -C /tmp/my repo push"
+cc 878e9e2922f036e8f567c7f3f57960fc28b5b59b07cc323759a36813f98ac7c3 # shrinks to before = " \\\n", after = "\n", flag = "", tail = ""
+cc b871f65790030bca7e4e664f0cf868f46b73b297c56d025de65c11386985692e # shrinks to wrapper = ("\"", "\""), inner = "git -C /tmp/my repo push"

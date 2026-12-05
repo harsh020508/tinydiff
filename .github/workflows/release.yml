@@ -67,40 +67,57 @@ jobs:
     name: build (${{ matrix.target }})
     needs: verify
     runs-on: ${{ matrix.os }}
+    # D5: the attestation is minted against the archive in this job, using the
+    # run's OIDC identity. Nothing else in the build job writes anything.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: false
       matrix:
         include:
           # Built on 22.04 so the gnu binary links against an older glibc and
           # starts on Ubuntu 22.04, Debian 12 and RHEL/Alma 9.
+          # `smoke` is `native` when the runner can execute the artifact
+          # directly, and `probe` when it can only try (a cross-arch build
+          # with no emulator). A probe that refuses to execute is a warning;
+          # a binary that runs but misbehaves always fails the build.
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             archive: tar.gz
             tool: cargo
+            smoke: native
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
             archive: tar.gz
             tool: cross
+            smoke: native
           - os: ubuntu-latest
             target: aarch64-unknown-linux-gnu
             archive: tar.gz
             tool: cross
+            smoke: native
           - os: macos-latest
             target: x86_64-apple-darwin
             archive: tar.gz
             tool: cargo
+            smoke: probe
           - os: macos-latest
             target: aarch64-apple-darwin
             archive: tar.gz
             tool: cargo
+            smoke: native
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             archive: zip
             tool: cargo
+            smoke: native
           - os: windows-latest
             target: aarch64-pc-windows-msvc
             archive: zip
             tool: cargo
+            smoke: probe
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -146,6 +163,30 @@ jobs:
           cd dist
           sha256sum "tinydiff-$target.zip" > "tinydiff-$target.zip.sha256"
 
+      # D7: execute the packaged artifact before it can be published. This is
+      # the only step that proves the archive contents are a working binary
+      # rather than a correctly named file.
+      - name: Smoke test the packaged artifact
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          target="${{ matrix.target }}"
+          case "${{ matrix.archive }}" in
+            tar.gz) archive="dist/tinydiff-$target.tar.gz" ;;
+            zip) archive="dist/tinydiff-$target.zip" ;;
+          esac
+          sh scripts/smoke-release.sh "$archive" "$target" "$VERSION" "${{ matrix.smoke }}"
+
+      # D5: SLSA-style build provenance for the archive, shipped as a
+      # `*.sigstore.json` bundle next to the checksum. Verify with
+      #   gh attestation verify tinydiff-<target>.<ext> --repo harsh020508/tinydiff
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/tinydiff-${{ matrix.target }}.*
+
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: tinydiff-${{ matrix.target }}
@@ -185,6 +226,16 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+
+      # D6: ship both installers as release assets so a version-pinned URL
+      # (`.../releases/download/vX.Y.Z/install.sh`) matches the binary it
+      # installs. The scripts stay byte-for-byte the reviewed ones in `scripts/`.
+      - name: Stage the installers as release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp scripts/install.sh scripts/install.ps1 dist/
+          ls -l dist/install.sh dist/install.ps1
 
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
@@ -233,6 +284,11 @@ jobs:
     # turning the release run red.
     env:
       NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+    # D5: npm provenance is minted from the run's OIDC identity, so only this
+    # job gets `id-token: write`. No other job can request a token.
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -302,12 +358,12 @@ jobs:
         run: |
           set -euo pipefail
           for dir in npm/platforms/*; do
-            npm publish "./$dir" --access public
+            npm publish "./$dir" --access public --provenance
           done
 
       - name: Publish tinydiff
         if: steps.auth.outputs.ok == 'true'
-        run: npm publish ./npm/tinydiff --access public
+        run: npm publish ./npm/tinydiff --access public --provenance
 
   npm-package:
     name: Package npm (dry run)

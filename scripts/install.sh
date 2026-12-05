@@ -1,11 +1,16 @@
 #!/bin/sh
 # tinydiff one-line installer for macOS and Linux.
 #
-#   curl -fsSL https://raw.githubusercontent.com/harsh020508/tinydiff/main/scripts/install.sh | sh
-#   curl -fsSL .../install.sh | sh -s -- --setup   # also wire agent hooks
+#   curl -fsSL https://github.com/harsh020508/tinydiff/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/harsh020508/tinydiff/releases/download/v0.1.1/install.sh | sh
+#
+# `releases/latest/download/install.sh` always installs the newest release and
+# the pinned `releases/download/vX.Y.Z` form installs exactly that release, so a
+# copied command cannot drift with `main`.
 #
 # Overrides:
-#   TINYDIFF_VERSION=v0.1.0     install a specific release
+#   --version v0.1.1            install a specific release
+#   TINYDIFF_VERSION=v0.1.1     same, as an environment variable
 #   TINYDIFF_INSTALL_DIR=...    install somewhere other than ~/.local/bin
 #   TINYDIFF_REPO=owner/repo    use a fork (directory paths are ignored)
 #   TINYDIFF_SHELL=bash|zsh|fish  override shell detection
@@ -25,20 +30,44 @@ INSTALL_DIR="${TINYDIFF_INSTALL_DIR:-$HOME/.local/bin}"
 # configs under $HOME are only edited when the user asks for it.
 RUN_SETUP=0
 
-for arg in "$@"; do
-  case "$arg" in
-    --setup) RUN_SETUP=1 ;;
-    --no-setup) RUN_SETUP=0 ;;
-    -h | --help)
-      printf "usage: install.sh [--setup]\n  --setup  also run 'tinydiff setup' to wire agent hooks\n"
-      exit 0
+usage() {
+  printf 'usage: install.sh [--version <tag>] [--setup|--no-setup]\n\n'
+  printf '  --version <tag>  install a specific release (e.g. v0.1.1)\n'
+  printf '  --setup          also run '"'"'tinydiff setup'"'"' to wire agent hooks\n'
+}
+
+# `--version` takes the next argument; the env var stays the fallback.
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --version)
+      [ "$#" -ge 2 ] || { printf 'tinydiff: --version needs a value\n' >&2; exit 2; }
+      VERSION="$2"
+      shift 2
       ;;
+    --version=*)
+      VERSION="${1#--version=}"
+      shift
+      ;;
+    --setup) RUN_SETUP=1; shift ;;
+    --no-setup) RUN_SETUP=0; shift ;;
+    -h | --help) usage; exit 0 ;;
     *)
-      printf 'tinydiff: unknown option: %s\n' "$arg" >&2
+      printf 'tinydiff: unknown option: %s\n' "$1" >&2
+      usage >&2
       exit 2
       ;;
   esac
 done
+
+case "$VERSION" in
+  latest | v[0-9]*) ;;
+  [0-9]*) VERSION="v$VERSION" ;;
+  *)
+    printf 'tinydiff: not a release version: %s\n' "$VERSION" >&2
+    exit 2
+    ;;
+esac
+
 
 info() { printf 'tinydiff: %s\n' "$*"; }
 die() {
@@ -104,8 +133,7 @@ fi
 if [ "$VERSION" = "latest" ]; then
   base="https://github.com/$REPO/releases/latest/download"
 else
-  VERSION="${VERSION#v}"
-  base="https://github.com/$REPO/releases/download/v$VERSION"
+  base="https://github.com/$REPO/releases/download/$VERSION"
 fi
 
 archive="tinydiff-$target.tar.gz"
@@ -139,6 +167,19 @@ else
 fi
 [ -n "$expected" ] || die "empty checksum file"
 [ "$expected" = "$actual" ] || die "checksum mismatch for $archive"
+
+# The checksum file comes from the same release as the archive, so it only
+# proves the download survived intact. When `gh` is installed, also verify the
+# GitHub build-provenance attestation: that ties the bytes to this repository's
+# release workflow. Without `gh` the checksum stays the baseline.
+if command -v gh >/dev/null 2>&1; then
+  info "verifying the build provenance attestation"
+  if ! gh attestation verify "$tmp/$archive" --repo "$REPO" >/dev/null 2>&1; then
+    die "the attestation for $archive did not verify; refusing to install (re-run with a newer gh, or install by hand from https://github.com/$REPO/releases)"
+  fi
+else
+  info "gh is not installed; skipping attestation verification (checksum verified)"
+fi
 
 tar -xzf "$tmp/$archive" -C "$tmp"
 mkdir -p "$INSTALL_DIR"

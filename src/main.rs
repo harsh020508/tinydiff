@@ -84,6 +84,9 @@ enum Command {
         /// Install every adapter, detected or not
         #[arg(long)]
         all: bool,
+        /// Print the config diff that would be applied, without writing
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Remove hook integrations
     Uninstall {
@@ -393,11 +396,38 @@ fn run_command(command: Command) -> ExitCode {
             agents,
             agent_flags,
             all,
+            dry_run,
         } => {
             // `run_setup` walks the registry once and only checks membership,
             // so duplicates between the positional and flagged ids are free.
             let mut selected = agents;
             selected.extend(agent_flags);
+            if dry_run {
+                return match agents::plan_setup(&ctx, &selected, all, false) {
+                    Ok(plan) => {
+                        print!("{}", plan.render());
+                        if plan.agents.is_empty() {
+                            println!("tinydiff: no agents detected — run `tinydiff setup --all`");
+                        } else if plan.is_empty() {
+                            println!(
+                                "tinydiff: {} agent(s) already up to date; nothing to write",
+                                plan.agents.len()
+                            );
+                        } else {
+                            println!(
+                                "tinydiff: {} file(s) would change for {} agent(s); nothing written",
+                                plan.files.len(),
+                                plan.agents.len()
+                            );
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(error) => {
+                        eprintln!("tinydiff: {error}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
             match agents::run_setup(&ctx, &selected, all) {
                 Ok(batch) if batch.results.is_empty() && batch.errors.is_empty() => {
                     println!("tinydiff: no agents detected — run `tinydiff setup --all`");

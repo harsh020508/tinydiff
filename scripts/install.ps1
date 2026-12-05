@@ -1,9 +1,13 @@
 # tinydiff one-line installer for Windows.
 #
-#   irm https://raw.githubusercontent.com/harsh020508/tinydiff/main/scripts/install.ps1 | iex
+#   irm https://github.com/harsh020508/tinydiff/releases/latest/download/install.ps1 | iex
+#   irm https://github.com/harsh020508/tinydiff/releases/download/v0.1.1/install.ps1 | iex
+#
+# `releases/latest/download` follows the newest release; the `releases/download/vX.Y.Z`
+# form pins one, so a copied command cannot drift with `main`.
 #
 # Overrides:
-#   -Version v0.1.0        install a specific release
+#   -Version v0.1.1        install a specific release
 #   -InstallDir C:\path    install somewhere other than %LOCALAPPDATA%\tinydiff\bin
 #   -Setup                 also run `tinydiff setup` to wire agent hooks
 #   TINYDIFF_REPO=owner/repo  use a fork (directory paths are ignored)
@@ -15,6 +19,17 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+# `-Version v0.1.1`, `-Version 0.1.1` and TINYDIFF_VERSION all mean the same tag.
+if (-not $Version) {
+    $Version = if ($env:TINYDIFF_VERSION) { $env:TINYDIFF_VERSION } else { "latest" }
+}
+if ($Version -ne "latest") {
+    if ($Version -match '^\d') { $Version = "v$Version" }
+    if ($Version -notmatch '^v\d+\.\d+\.\d+') {
+        throw "not a release version: $Version (expected latest or vX.Y.Z)"
+    }
+}
 # The agent launcher also uses TINYDIFF_REPO, but there it means a project
 # directory. Only an `owner/repo` slug is meaningful to the installer.
 $configuredRepo = $env:TINYDIFF_REPO
@@ -76,6 +91,21 @@ try {
     $actual = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     if (-not $expected -or $expected -ne $actual) {
         throw "checksum mismatch for $archive"
+    }
+
+    # The checksum file comes from the same release as the archive, so it only
+    # proves the download survived intact. When `gh` is installed, also verify
+    # the GitHub build-provenance attestation, which ties the bytes to this
+    # repository's release workflow. Without `gh` the checksum is the baseline.
+    if (Get-Command gh -ErrorAction SilentlyContinue) {
+        Write-Info "verifying the build provenance attestation"
+        & gh attestation verify $zipPath --repo $Repo 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "the attestation for $archive did not verify; refusing to install (re-run with a newer gh, or install by hand from https://github.com/$Repo/releases)"
+        }
+    }
+    else {
+        Write-Info "gh is not installed; skipping attestation verification (checksum verified)"
     }
 
     Expand-Archive -Path $zipPath -DestinationPath $tmp -Force

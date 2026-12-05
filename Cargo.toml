@@ -21,7 +21,10 @@ exclude = [
 ]
 
 [dependencies]
-arboard = "3.7"
+# Text-only clipboard: the `image-data` default pulls in `image` -> `png` ->
+# a second `miniz_oxide` just to copy text. tinydiff never puts an image on the
+# clipboard, so the lean build is the honest one (see `clipboard.rs`).
+arboard = { version = "3.7", default-features = false }
 clap = { version = "4", features = ["derive"] }
 ignore = "0.4"
 notify = "8.2"
@@ -55,3 +58,6 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+[dev-dependencies]
+proptest = "1.12"
