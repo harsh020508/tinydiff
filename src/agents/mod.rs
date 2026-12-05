@@ -1273,6 +1273,65 @@ fn mirror_config(source: &Path, target: &Path, depth: usize) {
     }
 }
 
+/// Config directories the adapters read or write, relative to `$HOME`.
+///
+/// `setup --dry-run` mirrors only these into its sandbox. Mirroring the whole
+/// home walked every unrelated download four levels deep, so on a real machine
+/// the preview took minutes instead of the instant it promises.
+const PLAN_MIRROR_DIRS: &[&str] = &[
+    ".claude",
+    ".codex",
+    ".gemini",
+    ".config/opencode",
+    ".config/fish",
+    ".config/powershell",
+    ".qwen",
+    ".copilot",
+    ".cursor",
+    ".factory",
+    ".cline",
+    "Documents/WindowsPowerShell",
+    "Documents/PowerShell",
+    "OneDrive/Documents/WindowsPowerShell",
+    "OneDrive/Documents/PowerShell",
+];
+
+/// Shell rc files the `shell` adapter edits, relative to `$HOME`.
+const PLAN_MIRROR_FILES: &[&str] = &[
+    ".bashrc",
+    ".bash_profile",
+    ".zshrc",
+    ".profile",
+    ".tmux.conf",
+];
+
+/// Mirror the adapter config inputs, and nothing else, into the plan sandbox.
+fn mirror_plan_inputs(ctx: &AdapterContext, fs_root: &Path) {
+    for relative in PLAN_MIRROR_DIRS {
+        let source = ctx.path(relative);
+        if !source.is_dir() {
+            continue;
+        }
+        let target = mirror_path(fs_root, &source);
+        // Create the directory even when empty: adapters detect a config by
+        // its directory existing.
+        if fs::create_dir_all(&target).is_ok() {
+            mirror_config(&source, &target, 4);
+        }
+    }
+    for relative in PLAN_MIRROR_FILES {
+        let source = ctx.path(relative);
+        if !source.is_file() {
+            continue;
+        }
+        let target = mirror_path(fs_root, &source);
+        if let Some(parent) = target.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::copy(&source, target);
+    }
+}
+
 fn snapshot_files(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
     fn walk(root: &Path, dir: &Path, files: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
         let Ok(entries) = fs::read_dir(dir) else {
@@ -1343,7 +1402,11 @@ fn plan_in_sandbox(
     let mut env = ctx.env.clone();
     for root in &roots {
         let mirrored = mirror_path(&fs_root, root);
-        mirror_config(root, &mirrored, 4);
+        if root == &ctx.home {
+            mirror_plan_inputs(ctx, &fs_root);
+        } else {
+            mirror_config(root, &mirrored, 4);
+        }
         if root != &ctx.home {
             // Point the adapter at the mirrored copy.
             for key in CONFIG_DIR_ENV {
@@ -1737,6 +1800,151 @@ pub fn run_doctor(ctx: &AdapterContext, env: &EnvSnapshot, cwd: &Path) -> Doctor
     DoctorReport { checks }
 }
 
+/// Scrub home paths, working-directory paths, and secret token patterns from
+/// diagnostic output before writing a shareable `doctor --bundle` report.
+pub fn redact_diagnostic_text(text: &str, home: Option<&Path>, cwd: Option<&Path>) -> String {
+    let mut path_rules: Vec<(String, &'static str)> = Vec::new();
+    let mut push_path_variants = |path: &Path, placeholder: &'static str| {
+        let mut variants = Vec::new();
+        let raw = path.to_string_lossy().to_string();
+        if !raw.is_empty() {
+            variants.push(raw.clone());
+            variants.push(raw.replace('\\', "/"));
+        }
+        if let Ok(canon) = std::fs::canonicalize(path) {
+            let cs = canon.to_string_lossy().to_string();
+            let trimmed = cs.strip_prefix(r"\\?\").unwrap_or(&cs).to_string();
+            if !trimmed.is_empty() {
+                variants.push(trimmed.clone());
+                variants.push(trimmed.replace('\\', "/"));
+            }
+        }
+        for v in variants {
+            if !v.is_empty() {
+                path_rules.push((v, placeholder));
+            }
+        }
+    };
+    if let Some(c) = cwd {
+        push_path_variants(c, "<CWD>");
+    }
+    if let Some(h) = home {
+        push_path_variants(h, "<HOME>");
+    }
+    // Replace longer paths first so nested repo-inside-home becomes `<CWD>` rather than `<HOME>/...`.
+    path_rules.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+    path_rules.dedup_by(|a, b| a.0 == b.0);
+
+    let mut out = text.to_string();
+    for (needle, replacement) in path_rules {
+        if out.contains(&needle) {
+            out = out.replace(&needle, replacement);
+        }
+    }
+
+    scrub_secret_tokens(&out)
+}
+
+fn scrub_secret_tokens(input: &str) -> String {
+    const TOKEN_PREFIXES: &[&str] = &[
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "AKIA",
+        "sk_live_",
+        "sk_test_",
+        "xoxb-",
+        "xoxp-",
+        "xoxa-",
+        "xoxr-",
+        "xoxs-",
+        "TINYDIFF_PUSH_UNLOCK=",
+    ];
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < input.len() {
+        let rest = &input[i..];
+        if let Some(&prefix) = TOKEN_PREFIXES.iter().find(|p| rest.starts_with(*p)) {
+            if prefix == "TINYDIFF_PUSH_UNLOCK=" {
+                out.push_str("TINYDIFF_PUSH_UNLOCK=<REDACTED>");
+            } else {
+                out.push_str("<REDACTED>");
+            }
+            let after_prefix = &rest[prefix.len()..];
+            let token_len = after_prefix
+                .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+                .unwrap_or(after_prefix.len());
+            i += prefix.len() + token_len;
+        } else if let Some(ch) = rest.chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// Format a telemetry-free, path-and-secret-redacted diagnostic bundle for `tinydiff doctor --bundle`.
+pub fn format_doctor_bundle(
+    report: &DoctorReport,
+    ctx: &AdapterContext,
+    env: &EnvSnapshot,
+    cwd: &Path,
+    git_version: &str,
+) -> String {
+    let mut out = String::new();
+    let terminal = crate::launcher::detect(env);
+    let no_color = env.get("NO_COLOR").is_some_and(|v| !v.is_empty());
+
+    out.push_str(&format!("tinydiff {}\n", env!("CARGO_PKG_VERSION")));
+    out.push_str(&format!(
+        "os/arch: {}/{}\n",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    ));
+    out.push_str(&format!("terminal: {}\n", terminal.label()));
+    out.push_str(&format!("no_color: {no_color}\n"));
+    for key in ["TERM", "TERM_PROGRAM", "COLORTERM"] {
+        if let Some(val) = env.get(key) {
+            out.push_str(&format!("{}: {}\n", key.to_ascii_lowercase(), val));
+        }
+    }
+    out.push_str(&format!(
+        "git: {}\n",
+        if git_version.trim().is_empty() {
+            "unavailable"
+        } else {
+            git_version.trim()
+        }
+    ));
+    out.push_str("checks:\n");
+    for check in &report.checks {
+        let tag = match check.status {
+            CheckStatus::Ok => "ok  ",
+            CheckStatus::Partial => "part",
+            CheckStatus::Warn => "warn",
+            CheckStatus::Fail => "fail",
+        };
+        out.push_str(&format!("  {tag} {:<18} {}\n", check.name, check.detail));
+    }
+    let ok_count = report
+        .checks
+        .iter()
+        .filter(|c| c.status == CheckStatus::Ok)
+        .count();
+    out.push_str(&format!(
+        "summary: {ok_count}/{} ok ({} failed)\n",
+        report.checks.len(),
+        report.failures()
+    ));
+
+    redact_diagnostic_text(&out, Some(&ctx.home), Some(cwd))
+}
+
 fn verify_hook_binary(path: &Path, agent: &str, env: &EnvSnapshot) -> Option<String> {
     let root = read_json_object(path).ok()?;
     let hooks = root.get("hooks")?.as_object()?;
@@ -1778,4 +1986,49 @@ fn verify_hook_binary(path: &Path, agent: &str, env: &EnvSnapshot) -> Option<Str
         }
     }
     None
+}
+
+#[cfg(test)]
+mod plan_mirror_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn scratch() -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "tinydiff-plan-mirror-{}-{stamp}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn dry_run_mirrors_config_inputs_and_skips_the_rest_of_home() {
+        let home = scratch();
+        fs::create_dir_all(home.join(".claude")).unwrap();
+        fs::write(home.join(".claude/settings.json"), "{}").unwrap();
+        fs::write(home.join(".bashrc"), "export A=1\n").unwrap();
+        fs::create_dir_all(home.join("Downloads/big")).unwrap();
+        fs::write(home.join("Downloads/big/blob.bin"), vec![0u8; 4096]).unwrap();
+
+        let ctx = AdapterContext {
+            home: home.clone(),
+            binary: PathBuf::from("/opt/tinydiff/bin/tinydiff"),
+            env: EnvSnapshot::from_pairs(&[("HOME", &home.to_string_lossy())]),
+        };
+        let fs_root = scratch();
+        mirror_plan_inputs(&ctx, &fs_root);
+
+        let mirrored = mirror_path(&fs_root, &home);
+        assert!(mirrored.join(".claude/settings.json").is_file());
+        assert!(mirrored.join(".bashrc").is_file());
+        assert!(!mirrored.join("Downloads").exists());
+
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&fs_root);
+    }
 }

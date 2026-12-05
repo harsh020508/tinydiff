@@ -467,3 +467,122 @@ fn strict_shell_hooks_still_accept_the_rail_token() {
         "Pushed to origin/main"
     );
 }
+
+#[test]
+fn branch_aware_push_lock_scopes_to_protected_branches_and_remotes() {
+    let fixture = support::repo("branch-aware-lock");
+    let root = fixture.path();
+    let cfg_dir = support::unique_dir("branch-aware-cfg");
+    let cfg_path = cfg_dir.path.join("config.toml");
+    std::fs::write(
+        &cfg_path,
+        "protected_branches = [\"main\", \"release/*\"]\nprotected_remotes = [\"origin\"]\n",
+    )
+    .unwrap();
+    set_push_lock(root, true).unwrap();
+
+    let exe = env!("CARGO_BIN_EXE_tinydiff");
+    let run_cmd = |cmd: &str| {
+        Command::new(exe)
+            .args(["guard", "push", "--agent", "claude", "--command", cmd])
+            .env("TINYDIFF_CONFIG", &cfg_path)
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .output()
+            .expect("guard")
+    };
+    let run_argv = |args: &[&str]| {
+        Command::new(exe)
+            .args(["guard", "push", "--agent", "shim", "--"])
+            .args(args)
+            .env("TINYDIFF_CONFIG", &cfg_path)
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .output()
+            .expect("guard argv")
+    };
+
+    // Protected branch on protected remote -> blocked.
+    assert_eq!(run_cmd("git push origin main").status.code(), Some(2));
+    assert_eq!(
+        run_cmd("git push origin release/1.0").status.code(),
+        Some(2)
+    );
+    assert_eq!(
+        run_argv(&["push", "origin", "HEAD:main"]).status.code(),
+        Some(2)
+    );
+    // Bare `git push` on `main` -> blocked.
+    assert_eq!(run_cmd("git push").status.code(), Some(2));
+
+    // Unprotected feature branch -> allowed.
+    assert_eq!(run_cmd("git push origin feat/login").status.code(), Some(0));
+    assert_eq!(
+        run_argv(&["push", "origin", "feat/login"]).status.code(),
+        Some(0)
+    );
+
+    // Protected branch on unprotected remote -> allowed.
+    assert_eq!(run_cmd("git push fork main").status.code(), Some(0));
+
+    // Force-push is ALWAYS blocked while Push Lock is ON, even on feature branches.
+    assert_eq!(
+        run_cmd("git push --force origin feat/login").status.code(),
+        Some(2)
+    );
+    assert_eq!(
+        run_cmd("git push -f origin feat/login").status.code(),
+        Some(2)
+    );
+    assert_eq!(
+        run_cmd("git push --force-with-lease origin feat/login")
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        run_argv(&["push", "origin", "+feat/login"]).status.code(),
+        Some(2)
+    );
+    // Ambiguous / broad pushes stay blocked.
+    assert_eq!(run_cmd("git push --all origin").status.code(), Some(2));
+    assert_eq!(run_cmd("git push origin :main").status.code(), Some(2));
+
+    // `guard pre-push` checks stdin ref lines from Git's pre-push hook.
+    let run_pre_push = |remote: &str, stdin: &str| {
+        let mut child = Command::new(exe)
+            .args(["guard", "pre-push", "--agent", "hook", "--remote", remote])
+            .env("TINYDIFF_CONFIG", &cfg_path)
+            .current_dir(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn pre-push guard");
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    assert_eq!(
+        run_pre_push("origin", "refs/heads/feat/x 111 refs/heads/feat/x 222\n")
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        run_pre_push("origin", "refs/heads/main 111 refs/heads/main 222\n")
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        run_pre_push("fork", "refs/heads/main 111 refs/heads/main 222\n")
+            .status
+            .code(),
+        Some(0)
+    );
+}

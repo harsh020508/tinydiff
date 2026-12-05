@@ -30,7 +30,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     let selected = app.selected_row();
     let theme = app.theme;
 
-    if app.files.is_empty() {
+    if app.files.is_empty() || app.rows.is_empty() {
         app.hit_map.clear();
         frame.render_widget(Paragraph::new(empty_state(app, &theme, inner)), area);
         return;
@@ -59,18 +59,30 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
 
 /// Quiet guidance when there is nothing to show in the current scope.
 fn empty_state(app: &App, theme: &Theme, width: usize) -> Vec<Line<'static>> {
-    let texts: Vec<String> = if app.scope == Scope::Turn {
-        vec![
-            "No turn checkpoint yet".to_string(),
-            "Send a prompt in your agent or press s to snapshot".to_string(),
-        ]
-    } else {
-        vec![
-            "Clean working tree".to_string(),
-            format!("Watching {} for edits...", app.repo_label()),
-            "Press ? for keys · Tab to switch scope".to_string(),
-        ]
-    };
+    let texts: Vec<String> =
+        if let Some(query) = app.search_query.as_deref().filter(|q| !q.is_empty()) {
+            vec![
+                format!("No files matching \"{query}\""),
+                "Press Esc to clear filter".to_string(),
+            ]
+        } else if app.scope == Scope::Turn {
+            vec![
+                "No turn checkpoint yet".to_string(),
+                "Send a prompt in your agent or press s to snapshot".to_string(),
+            ]
+        } else if app.scope == Scope::Staged {
+            vec![
+                "Nothing staged".to_string(),
+                "Press a on a hunk in Unreviewed to stage it".to_string(),
+                "Press ? for keys · Tab to switch scope".to_string(),
+            ]
+        } else {
+            vec![
+                "Clean working tree".to_string(),
+                format!("Watching {} for edits...", app.repo_label()),
+                "Press ? for keys · Tab to switch scope".to_string(),
+            ]
+        };
     let mut lines = Vec::new();
     for (index, text) in texts.iter().enumerate() {
         for (offset, wrapped) in wrap_text(text, width).into_iter().enumerate() {
@@ -138,7 +150,7 @@ fn file_line(app: &App, theme: &Theme, file: usize, selected: bool, width: u16) 
     } else {
         theme.bg
     };
-    let reverse_selected = selected && bg == Color::Reset && theme.accent != Color::Reset;
+    let reverse_selected = selected && bg == Color::Reset;
     let styled = |text: String, style: Style| {
         let style = style.bg(bg);
         let style = if reverse_selected {
@@ -151,19 +163,25 @@ fn file_line(app: &App, theme: &Theme, file: usize, selected: bool, width: u16) 
 
     let inner = inner_width(width);
     let (directory, name) = split_path(&change.path);
-    let name_style = if app.is_flashing(&change.path) {
+    let reviewed = app.is_file_reviewed(file);
+    let mut name_style = if app.is_flashing(&change.path) {
         Style::default()
             .fg(theme.accent)
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(theme.text).add_modifier(Modifier::BOLD)
     };
-    let dir_style = Style::default().fg(theme.text_muted);
-    let marker = Style::default().fg(if selected {
+    let mut dir_style = Style::default().fg(theme.text_muted);
+    let mut marker = Style::default().fg(if selected {
         theme.accent
     } else {
         theme.text_muted
     });
+    if reviewed {
+        name_style = name_style.add_modifier(Modifier::DIM);
+        dir_style = dir_style.add_modifier(Modifier::DIM);
+        marker = marker.add_modifier(Modifier::DIM);
+    }
 
     let marker_text = if expanded { "▾ " } else { "▸ " };
     let note_count = app.review_queue.count_for_file(&app.root, &change.path);
@@ -349,28 +367,30 @@ fn diff_spans(
         LineKind::Context => theme.text_muted,
     };
 
+    let hunk_reviewed = app.is_hunk_reviewed(file, hunk_index);
     let mut spans = Vec::with_capacity(4 + capacity / 4);
     if segment == 0 {
         // Thin `▎` gutter accent + right-aligned muted line number.
-        spans.push(Span::styled(
-            "▎",
-            Style::default().fg(theme.accent).bg(base_bg),
-        ));
-        spans.push(Span::styled(
-            format!("{number:>gutter$} "),
-            Style::default()
-                .fg(if selected {
-                    theme.text
-                } else {
-                    theme.text_muted
-                })
-                .bg(base_bg),
-        ));
+        let mut gutter_style = Style::default().fg(theme.accent).bg(base_bg);
+        let mut num_style = Style::default()
+            .fg(if selected {
+                theme.text
+            } else {
+                theme.text_muted
+            })
+            .bg(base_bg);
         let mut sign_style = Style::default().fg(sign_color).bg(base_bg);
         if base_bg == Color::Reset && line.kind != LineKind::Context && theme.added != Color::Reset
         {
             sign_style = sign_style.add_modifier(Modifier::REVERSED | Modifier::BOLD);
         }
+        if hunk_reviewed {
+            gutter_style = gutter_style.add_modifier(Modifier::DIM);
+            num_style = num_style.add_modifier(Modifier::DIM);
+            sign_style = sign_style.add_modifier(Modifier::DIM);
+        }
+        spans.push(Span::styled("▎", gutter_style));
+        spans.push(Span::styled(format!("{number:>gutter$} "), num_style));
         spans.push(Span::styled(sign.to_string(), sign_style));
         spans.push(Span::styled(" ", Style::default().bg(base_bg)));
     } else {
@@ -439,6 +459,9 @@ fn diff_spans(
         let mut style = Style::default().fg(foreground).bg(base_bg);
         if changed[index] {
             style = style.bg(word_bg).add_modifier(Modifier::BOLD);
+        }
+        if hunk_reviewed {
+            style = style.add_modifier(Modifier::DIM);
         }
         let character = if ellipsis && index + 1 == end {
             '…'

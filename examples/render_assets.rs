@@ -423,6 +423,8 @@ fn output(root: &Path, scope: Scope, files: Vec<FileChange>) -> JobOutput {
         staged_unignored_env_paths: Vec::new(),
         open_branch_picker: false,
         prompt_carry_branch: None,
+        latest_turn_label: None,
+        latest_turn_oid: None,
     }
 }
 

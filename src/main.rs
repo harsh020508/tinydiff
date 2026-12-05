@@ -4,7 +4,7 @@ use std::io::{self, IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::Parser;
 use ratatui::crossterm::event::{
     DisableFocusChange, DisableMouseCapture, EnableFocusChange, EnableMouseCapture,
 };
@@ -14,167 +14,11 @@ use serde_json::Value;
 
 use tinydiff::agents::{self, AdapterContext, CheckStatus, SignalEvent};
 use tinydiff::app::{App, Options};
+use tinydiff::cli::{Cli, Command};
 use tinydiff::event;
 use tinydiff::git::{Repo, Scope};
 use tinydiff::session::{self, EnvSnapshot, Session};
 use tinydiff::signal::{self, SignalRequest};
-
-#[derive(Debug, Parser)]
-#[command(
-    name = "tinydiff",
-    version,
-    bin_name = "tinydiff",
-    about = "Narrow live diff rail for terminal coding agents",
-    before_help = "Quick start (no setup needed):\n  \
-        tinydiff claude      open one window with your agent + the rail\n  \
-        tinydiff opencode\n  \
-        tinydiff codex\n  \
-        tinydiff gemini\n\n  \
-        tinydiff --here claude   split inside this terminal instead\n\n\
-        Commands: setup, open, run, doctor, theme, guard, undo, signal, uninstall"
-)]
-struct Cli {
-    /// Repository path (defaults to the current directory)
-    #[arg(value_name = "PATH")]
-    path: Option<PathBuf>,
-
-    /// Open in the All (HEAD) scope
-    #[arg(long)]
-    all: bool,
-
-    /// Split the rail into this terminal (`tinydiff --here`); the agent
-    /// shorthand reads the same flag as `tinydiff <agent> --here`
-    #[arg(long)]
-    here: bool,
-
-    /// Clamp the rail to this many columns (34-48 recommended)
-    #[arg(long, value_name = "COLS")]
-    width: Option<u16>,
-
-    /// Follow the focused repository and open MRU repo tabs
-    #[arg(long)]
-    follow: bool,
-
-    /// Window key shared by every pane of one terminal (set by the launcher)
-    #[arg(long, value_name = "KEY")]
-    window_key: Option<String>,
-
-    /// Override the resolved theme (`auto`, `terminal`, or a preset name)
-    #[arg(long, value_name = "THEME")]
-    theme: Option<String>,
-
-    /// Agent id to pair with, so the rail loads that agent's theme on frame 1
-    #[arg(long, value_name = "AGENT")]
-    agent: Option<String>,
-
-    #[command(subcommand)]
-    command: Option<Command>,
-}
-
-#[derive(Debug, Subcommand)]
-enum Command {
-    /// Install hook integrations (detected agents by default)
-    Setup {
-        /// Agent ids, e.g. claude codex gemini
-        #[arg(value_name = "AGENT")]
-        agents: Vec<String>,
-        /// Comma-separated agent ids, e.g. --agents opencode,shell
-        #[arg(long = "agents", value_delimiter = ',', value_name = "IDS")]
-        agent_flags: Vec<String>,
-        /// Install every adapter, detected or not
-        #[arg(long)]
-        all: bool,
-        /// Print the config diff that would be applied, without writing
-        #[arg(long)]
-        dry_run: bool,
-    },
-    /// Remove hook integrations
-    Uninstall {
-        /// Agent ids (all adapters when empty)
-        agents: Vec<String>,
-    },
-    /// Validate configs, the signal contract and terminal support
-    Doctor,
-    /// Inspect resolved theme, provenance, and watched paths
-    Theme {
-        /// Print agent, config source, palette, and watch list
-        #[arg(long)]
-        explain: bool,
-        /// Agent id to inspect (defaults to active focus.json or shell)
-        #[arg(long, value_name = "AGENT")]
-        agent: Option<String>,
-        /// Repository path (defaults to current directory)
-        #[arg(value_name = "PATH")]
-        path: Option<PathBuf>,
-    },
-    /// Universal wrapper: launch any CLI agent with zero hooks (`tinydiff run -- <cmd>`)
-    Run {
-        /// Split inside this terminal instead of opening a separate window
-        #[arg(long)]
-        here: bool,
-        /// Agent command and arguments (`--` is optional)
-        #[arg(
-            trailing_var_arg = true,
-            allow_hyphen_values = true,
-            required = true,
-            value_name = "CMD"
-        )]
-        command: Vec<String>,
-    },
-    /// Open the rail now in this repository (clears any `q` dismissal)
-    Open {
-        /// Repository path (defaults to the current directory)
-        #[arg(value_name = "PATH")]
-        path: Option<PathBuf>,
-    },
-    /// Agent hook entry point: block AI pushes while Push Lock is on
-    Guard {
-        /// Operation to guard (`push`)
-        #[arg(value_name = "KIND")]
-        kind: String,
-        /// Adapter id, e.g. claude or opencode
-        #[arg(long, value_name = "AGENT")]
-        agent: String,
-        /// Command to inspect instead of reading a hook payload from stdin
-        #[arg(long, value_name = "CMD")]
-        command: Option<String>,
-        /// Structured argv from the `git` shim (`guard push --agent shim -- <git args>`);
-        /// keeps argument boundaries that a flattened command string loses
-        #[arg(
-            trailing_var_arg = true,
-            allow_hyphen_values = true,
-            value_name = "ARG"
-        )]
-        args: Vec<String>,
-    },
-    /// List or restore persisted revert journal entries
-    Undo {
-        /// Print the journal entries (newest first)
-        #[arg(long)]
-        list: bool,
-        /// Restore one journal entry by id
-        #[arg(long, value_name = "ID")]
-        restore: Option<String>,
-    },
-    /// Hook entry point (stdout is protocol-sensitive)
-    Signal {
-        /// Adapter id, e.g. claude or gemini
-        #[arg(long)]
-        agent: String,
-        /// Lifecycle event: start, launch, turn-start, cwd, file, end
-        #[arg(long, default_value = "cwd", value_parser = parse_event)]
-        event: SignalEvent,
-        /// Validate without launching or writing state
-        #[arg(long)]
-        dry_run: bool,
-    },
-}
-
-fn parse_event(value: &str) -> Result<SignalEvent, String> {
-    SignalEvent::parse(value).ok_or_else(|| {
-        format!("unknown event `{value}` (start, launch, turn-start, cwd, file, end)")
-    })
-}
 
 fn guard_cwd(value: &Value) -> Option<PathBuf> {
     for key in [
@@ -241,15 +85,36 @@ fn run_guard(
     kind: &str,
     _agent: &str,
     direct_command: Option<String>,
+    remote: Option<String>,
     argv: Vec<String>,
+    env: &EnvSnapshot,
 ) -> ExitCode {
-    if kind != "push" {
-        eprintln!("tinydiff: unknown guard `{kind}` (expected `push`)");
+    if kind != "push" && kind != "pre-push" && kind != "destructive" {
+        eprintln!(
+            "tinydiff: unknown guard `{kind}` (expected `push`, `pre-push`, or `destructive`)"
+        );
         return ExitCode::FAILURE;
     }
+    let (cfg, _) = tinydiff::config::Config::load_or_default(env);
+    let policy = tinydiff::push_lock::PushPolicy::from_config(&cfg);
     let mut input = String::new();
     if direct_command.is_none() && argv.is_empty() {
         let _ = io::stdin().read_to_string(&mut input);
+    }
+    if kind == "pre-push" {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        return match tinydiff::push_lock::guard_pre_push_hook(
+            &cwd,
+            remote.as_deref(),
+            &input,
+            &policy,
+        ) {
+            Some(reason) => {
+                eprintln!("{reason}");
+                ExitCode::from(2)
+            }
+            None => ExitCode::SUCCESS,
+        };
     }
     let hook_input = serde_json::from_str::<Value>(&input).ok();
     let cwd = hook_input
@@ -259,13 +124,30 @@ fn run_guard(
     // The shim passes the real argv, so a path containing spaces (`git -C "my
     // dir" push`) keeps its boundaries. A flattened `--command` string is only
     // the fallback for hook payloads that carry one.
-    let reason = if !argv.is_empty() {
-        tinydiff::push_lock::guard_argv_reason(&cwd, &argv)
+    let reason = if kind == "destructive" {
+        if !argv.is_empty() {
+            tinydiff::push_lock::destructive_argv_reason(&cwd, &argv)
+        } else {
+            let command = direct_command
+                .or_else(|| hook_input.as_ref().map(guard_command))
+                .unwrap_or_default();
+            tinydiff::push_lock::destructive_command_reason(&cwd, &command)
+        }
+    } else if !argv.is_empty() {
+        tinydiff::push_lock::guard_argv_reason_with_policy(&cwd, &argv, &policy).or_else(|| {
+            cfg.destructive_guard
+                .then(|| tinydiff::push_lock::destructive_argv_reason(&cwd, &argv))
+                .flatten()
+        })
     } else {
         let command = direct_command
             .or_else(|| hook_input.as_ref().map(guard_command))
             .unwrap_or_default();
-        tinydiff::push_lock::guard_reason(&cwd, &command)
+        tinydiff::push_lock::guard_reason_with_policy(&cwd, &command, &policy).or_else(|| {
+            cfg.destructive_guard
+                .then(|| tinydiff::push_lock::destructive_command_reason(&cwd, &command))
+                .flatten()
+        })
     };
     match reason {
         Some(reason) => {
@@ -317,6 +199,86 @@ fn run_undo(list: bool, restore: Option<String>) -> ExitCode {
             }
         );
     }
+    ExitCode::SUCCESS
+}
+
+fn run_turns(list: bool, rollback: Option<String>, path: Option<PathBuf>) -> ExitCode {
+    let start = path.unwrap_or_else(|| PathBuf::from("."));
+    let repo = match Repo::open(&start) {
+        Ok(repo) => repo,
+        Err(error) => {
+            eprintln!("tinydiff: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let checkpoints = match tinydiff::checkpoint::list_checkpoints(repo.root()) {
+        Ok(list) => list,
+        Err(error) => {
+            eprintln!("tinydiff: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Some(target) = rollback {
+        let Some(found) = checkpoints
+            .iter()
+            .find(|cp| cp.ref_name == target || cp.oid.starts_with(&target))
+        else {
+            eprintln!("tinydiff: no turn checkpoint matching `{target}`");
+            return ExitCode::FAILURE;
+        };
+        return match tinydiff::checkpoint::rollback_to_checkpoint(repo.root(), &found.oid) {
+            Ok(_) => {
+                println!(
+                    "tinydiff: rolled back to {} ({})",
+                    &found.oid[..found.oid.len().min(7)],
+                    found.label
+                );
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("tinydiff: rollback failed: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if checkpoints.is_empty() {
+        println!("tinydiff: no turn checkpoints");
+        return ExitCode::SUCCESS;
+    }
+    if !list {
+        println!("tinydiff: turn checkpoints (newest first)");
+    }
+    for cp in checkpoints {
+        let short: String = cp.oid.chars().take(7).collect();
+        println!("{short}  {:<20} {}", cp.label, cp.ref_name);
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_export(
+    scope: Scope,
+    format: tinydiff::export::ExportFormat,
+    path: Option<PathBuf>,
+) -> ExitCode {
+    let start = path.unwrap_or_else(|| PathBuf::from("."));
+    let repo = match Repo::open(&start) {
+        Ok(repo) => repo,
+        Err(error) => {
+            eprintln!("tinydiff: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let changes = match repo.changes(scope) {
+        Ok(changes) => changes,
+        Err(error) => {
+            eprintln!("tinydiff: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    print!(
+        "{}",
+        tinydiff::export::render(&repo, scope, &changes, format)
+    );
     ExitCode::SUCCESS
 }
 
@@ -384,8 +346,9 @@ fn run_command(command: Command) -> ExitCode {
             kind,
             agent,
             command,
+            remote,
             args,
-        } => run_guard(&kind, &agent, command, args),
+        } => run_guard(&kind, &agent, command, remote, args, &env),
         Command::Undo { list, restore } => run_undo(list, restore),
         Command::Signal {
             agent,
@@ -494,23 +457,54 @@ fn run_command(command: Command) -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Command::Doctor => {
+        Command::Doctor { bundle } => {
             let cwd = std::env::current_dir().unwrap_or_default();
             let report = agents::run_doctor(&ctx, &env, &cwd);
-            for check in &report.checks {
-                let tag = match check.status {
-                    CheckStatus::Ok => "ok  ",
-                    CheckStatus::Partial => "part",
-                    CheckStatus::Warn => "warn",
-                    CheckStatus::Fail => "fail",
-                };
-                println!("{tag} {:<18} {}", check.name, check.detail);
-            }
-            if report.ok() {
+            if let Some(bundle_path) = bundle {
+                let git_version = tinydiff::gitcmd::command(&cwd)
+                    .arg("--version")
+                    .output()
+                    .ok()
+                    .filter(|out| out.status.success())
+                    .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+                    .unwrap_or_else(|| "unavailable".to_string());
+                let body = agents::format_doctor_bundle(&report, &ctx, &env, &cwd, &git_version);
+                if let Some(parent) = bundle_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        if let Err(error) = std::fs::create_dir_all(parent) {
+                            eprintln!("tinydiff: could not create {}: {error}", parent.display());
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                }
+                if let Err(error) = std::fs::write(&bundle_path, body) {
+                    eprintln!(
+                        "tinydiff: could not write {}: {error}",
+                        bundle_path.display()
+                    );
+                    return ExitCode::FAILURE;
+                }
+                println!(
+                    "tinydiff: wrote redacted doctor bundle to {}",
+                    bundle_path.display()
+                );
                 ExitCode::SUCCESS
             } else {
-                eprintln!("tinydiff: {} check(s) failed", report.failures());
-                ExitCode::FAILURE
+                for check in &report.checks {
+                    let tag = match check.status {
+                        CheckStatus::Ok => "ok  ",
+                        CheckStatus::Partial => "part",
+                        CheckStatus::Warn => "warn",
+                        CheckStatus::Fail => "fail",
+                    };
+                    println!("{tag} {:<18} {}", check.name, check.detail);
+                }
+                if report.ok() {
+                    ExitCode::SUCCESS
+                } else {
+                    eprintln!("tinydiff: {} check(s) failed", report.failures());
+                    ExitCode::FAILURE
+                }
             }
         }
         Command::Theme {
@@ -588,6 +582,40 @@ fn run_command(command: Command) -> ExitCode {
         }
         Command::Open { path } => run_open(path),
         Command::Run { command, .. } => run_wrapped_agent(&command, &env),
+        Command::Turns {
+            list,
+            rollback,
+            path,
+        } => run_turns(list, rollback, path),
+        Command::Export {
+            scope,
+            format,
+            path,
+        } => run_export(scope, format, path),
+        Command::Completions { shell } => {
+            let mut cmd = Cli::command();
+            clap_complete::generate(shell, &mut cmd, "tinydiff", &mut io::stdout());
+            ExitCode::SUCCESS
+        }
+        Command::Config { print, agent } => match tinydiff::config::Config::load(&env) {
+            Ok((cfg, source)) => {
+                if print {
+                    print!("{}", cfg.render_toml(agent.as_deref(), source.as_deref()));
+                } else {
+                    match source {
+                        Some(path) => println!("tinydiff: config file at {}", path.display()),
+                        None => println!(
+                            "tinydiff: no config file (using defaults; pass --print to inspect)"
+                        ),
+                    }
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("tinydiff: {error}");
+                ExitCode::FAILURE
+            }
+        },
     }
 }
 
@@ -630,7 +658,7 @@ fn print_setup_ready(ctx: &AdapterContext, env: &EnvSnapshot, hooked: usize, hea
     let path_ok = agents::binary_is_on_path(ctx);
     let split_ok = tinydiff::launcher::detect(env).supports_split();
     let label = if healthy { "Ready" } else { "Partially ready" };
-    if healthy && io::stdout().is_terminal() && env.get("NO_COLOR").is_none() {
+    if healthy && io::stdout().is_terminal() && !tinydiff::theme::no_color(env) {
         println!(
             "tinydiff: \x1b[32m{label}\x1b[0m — {hooked} hook(s), PATH {}, split {}",
             if path_ok { "ok" } else { "check" },
@@ -835,19 +863,35 @@ fn run_rail(cli: Cli) -> ExitCode {
         SetTitle("tinydiff")
     );
 
+    let env = EnvSnapshot::from_process();
+    let (cfg, source) = tinydiff::config::Config::load_or_default(&env);
+    let paired_agent = cli
+        .agent
+        .clone()
+        .or_else(|| std::env::var("TINYDIFF_AGENT").ok())
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            session::read_focus(&session)
+                .filter(|focus| root.as_path() == std::path::Path::new(&focus.repo_root))
+                .map(|focus| focus.agent)
+                .filter(|value| agents::resolve_alias(value).is_some())
+        });
+    let resolved_cfg = cfg.resolve(paired_agent.as_deref(), source);
+
     let mut app = App::new(
         root.clone(),
         Options {
             scope: if cli.all {
                 Scope::All
             } else {
-                Scope::Unreviewed
+                resolved_cfg.scope
             },
-            width: cli.width,
+            width: cli.width.or(resolved_cfg.width),
             session: Some(session.clone()),
             follow: cli.follow,
-            theme: cli.theme,
+            theme: cli.theme.or(resolved_cfg.theme),
             agent: cli.agent,
+            extra_env_patterns: resolved_cfg.extra_env_patterns,
         },
     );
     let _ = session::register_rail(&session, &root.to_string_lossy());

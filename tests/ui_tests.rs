@@ -147,6 +147,8 @@ fn output(app: &App, scope: Scope, files: Vec<FileChange>, head: Option<&str>) -
         staged_unignored_env_paths: Vec::new(),
         open_branch_picker: false,
         prompt_carry_branch: None,
+        latest_turn_label: None,
+        latest_turn_oid: None,
     }
 }
 
@@ -338,6 +340,8 @@ fn keyboard_navigation_folds_reverts_and_cycles_scopes() {
     ));
 
     let _ = press(&mut app, KeyCode::Tab);
+    assert_eq!(app.scope, Scope::Staged);
+    let _ = press(&mut app, KeyCode::Tab);
     assert_eq!(app.scope, Scope::All);
     let _ = press(&mut app, KeyCode::Tab);
     assert_eq!(app.scope, Scope::LastCommit);
@@ -345,6 +349,34 @@ fn keyboard_navigation_folds_reverts_and_cycles_scopes() {
     assert_eq!(app.scope, Scope::Turn);
     let _ = press(&mut app, KeyCode::Tab);
     assert_eq!(app.scope, Scope::Unreviewed);
+}
+
+#[test]
+fn staged_scope_unstages_on_x_without_revert_prompt() {
+    let mut app = app_with(vec![auth_file()]);
+    app.scope = Scope::Staged;
+
+    let stage_jobs = press(&mut app, KeyCode::Char('a'));
+    assert!(stage_jobs.is_empty());
+    assert!(app.toast.is_some());
+
+    let jobs = press(&mut app, KeyCode::Char('x'));
+    assert!(app.prompt.is_none());
+    assert!(matches!(
+        jobs.first().map(|job| &job.action),
+        Some(JobAction::Unstage { .. })
+    ));
+
+    let mut empty = App::new(
+        PathBuf::from("/tmp/demo"),
+        Options {
+            scope: Scope::Staged,
+            ..Options::default()
+        },
+    );
+    empty.apply_output(output(&empty, Scope::Staged, Vec::new(), None));
+    let text = render(&mut empty, 60, 24);
+    assert!(text.contains("Nothing staged"), "{text}");
 }
 
 #[test]
@@ -573,7 +605,7 @@ fn review_comment_workflow_renders_badges_inline_lines_and_clears_with_shift_m()
         let out = render(&mut app, width, 24);
         let row_two = out.lines().nth(1).unwrap_or_default();
         assert!(
-            row_two.contains("All") || row_two.contains(" A "),
+            row_two.contains("All") || row_two.contains(" A ") || row_two.contains("·A·"),
             "missing All scope at {width}: {out}"
         );
     }
@@ -733,7 +765,7 @@ fn row_two_scope_pills_switch_every_scope_at_narrow_and_wide_widths() {
         let mut probe = app_with(vec![auth_file(), route_file()]);
         render(&mut probe, width, 24);
         let boxes = probe.scope_boxes.clone();
-        assert_eq!(boxes.len(), 4, "width={width}: {boxes:?}");
+        assert_eq!(boxes.len(), 5, "width={width}: {boxes:?}");
 
         for (left, right, y, target) in boxes {
             let mut app = app_with(vec![auth_file(), route_file()]);
@@ -796,16 +828,22 @@ fn push_lock_pill_is_always_visible_and_clickable() {
 
         match width {
             26 => {
-                assert!(open_row.contains(" ○ L "), "width={width}: {open_row:?}");
                 assert!(
-                    locked_row.contains(" ● L "),
+                    open_row.contains(" ○ L ") || open_row.contains(" ○ Open "),
+                    "width={width}: {open_row:?}"
+                );
+                assert!(
+                    locked_row.contains(" ● L ") || locked_row.contains(" ● Locked "),
                     "width={width}: {locked_row:?}"
                 );
             }
             32 => {
-                assert!(open_row.contains(" ○ Open "), "width={width}: {open_row:?}");
                 assert!(
-                    locked_row.contains(" ● Locked "),
+                    open_row.contains(" ○ Open ") || open_row.contains(" ○ Push: Open "),
+                    "width={width}: {open_row:?}"
+                );
+                assert!(
+                    locked_row.contains(" ● Locked ") || locked_row.contains(" ● Push: Locked "),
                     "width={width}: {locked_row:?}"
                 );
             }
@@ -972,4 +1010,125 @@ fn push_confirmation_names_upstream_or_new_branch() {
     assert!(render(&mut app, 60, 24).contains("Push 1 commit(s) to origin/main? [y/N]"));
     let jobs = press(&mut app, KeyCode::Char('y'));
     assert!(jobs.iter().any(|job| matches!(job.action, JobAction::Push)));
+}
+
+#[test]
+fn hunk_file_note_navigation_and_slash_filter() {
+    let mut multi_hunk = auth_file();
+    multi_hunk.hunks.push(Hunk {
+        old_start: 80,
+        old_len: 1,
+        new_start: 80,
+        new_len: 2,
+        section: "fn refresh()".to_string(),
+        lines: vec![DiffLine {
+            kind: LineKind::Add,
+            old_lineno: None,
+            new_lineno: Some(81),
+            content: "return refreshToken();".to_string(),
+            no_newline: false,
+        }],
+    });
+    let mut app = app_with(vec![multi_hunk, route_file()]);
+
+    // `n` / `p` jump across hunks, expanding collapsed files automatically.
+    assert_eq!(app.hunk_at_selection(), Some((0, 0)));
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.hunk_at_selection(), Some((0, 1)));
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.hunk_at_selection(), Some((1, 0)));
+    assert!(app.expanded.contains("src/api/route.ts"));
+    press(&mut app, KeyCode::Char('p'));
+    assert_eq!(app.hunk_at_selection(), Some((0, 1)));
+
+    // `f` / `F` jump between file headers.
+    press(&mut app, KeyCode::Char('f'));
+    assert_eq!(app.selected_row(), Some(Row::File { file: 1 }));
+    press(&mut app, KeyCode::Char('F'));
+    assert_eq!(app.selected_row(), Some(Row::File { file: 0 }));
+
+    // `@` jumps to the first hunk that has a queued review note.
+    press(&mut app, KeyCode::Char('@'));
+    assert!(app
+        .toast
+        .as_ref()
+        .is_some_and(|t| t.text.contains("No review notes")));
+
+    // Attach a note on file 1, hunk 0, jump back to file 0, then `@` jumps to file 1 hunk 0.
+    press(&mut app, KeyCode::Char('f'));
+    press(&mut app, KeyCode::Char('m'));
+    for ch in "check route".chars() {
+        press(&mut app, KeyCode::Char(ch));
+    }
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('F'));
+    assert_eq!(app.selected_row(), Some(Row::File { file: 0 }));
+    press(&mut app, KeyCode::Char('@'));
+    assert_eq!(app.hunk_at_selection(), Some((1, 0)));
+
+    // `/` filters files live; Enter keeps filter; Esc clears filter.
+    press(&mut app, KeyCode::Char('/'));
+    for ch in "auth".chars() {
+        press(&mut app, KeyCode::Char(ch));
+    }
+    let filtered = render(&mut app, 60, 24);
+    assert!(filtered.contains("src/auth.ts"), "{filtered}");
+    assert!(!filtered.contains("src/api/route.ts"), "{filtered}");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.search_query.as_deref(), Some("auth"));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.search_query.is_none());
+    let restored = render(&mut app, 60, 24);
+    assert!(restored.contains("src/api/route.ts"), "{restored}");
+
+    // Filtering to a nonexistent path renders a clear empty state.
+    press(&mut app, KeyCode::Char('/'));
+    for ch in "zzz".chars() {
+        press(&mut app, KeyCode::Char(ch));
+    }
+    press(&mut app, KeyCode::Enter);
+    let none_text = render(&mut app, 60, 24);
+    assert!(none_text.contains("No files matching"), "{none_text}");
+    press(&mut app, KeyCode::Esc);
+    assert!(app.search_query.is_none());
+}
+
+#[test]
+fn reviewed_marks_persist_across_restarts_and_dim_rows() {
+    let fixture = support::repo("ui-reviewed");
+    support::write(fixture.path(), "a.txt", "one\ntwo\n");
+    support::write(fixture.path(), "b.txt", "alpha\nbeta\n");
+    support::commit_all(fixture.path(), "base");
+    support::write(fixture.path(), "a.txt", "one\nTWO\n");
+    support::write(fixture.path(), "b.txt", "alpha\nBETA\n");
+
+    let repo = tinydiff::git::Repo::open(fixture.path()).expect("open");
+    let changes = repo.changes(Scope::Unreviewed).expect("scan");
+    assert_eq!(changes.len(), 2);
+
+    let mut app = App::new(fixture.path().to_path_buf(), Options::default());
+    app.apply_output(output(&app, Scope::Unreviewed, changes.clone(), None));
+    assert!(!app.is_hunk_reviewed(0, 0));
+
+    // Mark file 0 hunk 0 reviewed with `r`.
+    press(&mut app, KeyCode::Char('r'));
+    assert!(app.is_hunk_reviewed(0, 0));
+    assert!(app.is_file_reviewed(0));
+    assert!(!app.is_file_reviewed(1));
+
+    // `U` jumps to the next unreviewed file (file 1).
+    press(&mut app, KeyCode::Char('U'));
+    assert_eq!(app.selected_row(), Some(Row::File { file: 1 }));
+
+    // Fresh App instance reloads the persisted reviewed mark from `<git_dir>/tinydiff/reviewed`.
+    let mut restarted = App::new(fixture.path().to_path_buf(), Options::default());
+    restarted.apply_output(output(&restarted, Scope::Unreviewed, changes, None));
+    assert!(restarted.is_hunk_reviewed(0, 0));
+    assert!(!restarted.is_hunk_reviewed(1, 0));
+
+    // Toggle off with `r` persists removal too.
+    press(&mut restarted, KeyCode::Char('r'));
+    assert!(!restarted.is_hunk_reviewed(0, 0));
+    let restarted_again = App::new(fixture.path().to_path_buf(), Options::default());
+    assert!(restarted_again.reviewed.is_empty());
 }

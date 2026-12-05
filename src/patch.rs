@@ -274,6 +274,28 @@ pub fn stage_hunk(
     })
 }
 
+/// Unstage only the focused hunk (`git apply -R --cached --unidiff-zero -`).
+///
+/// Removes the hunk from the index while leaving the worktree untouched.
+pub fn unstage_hunk(
+    repo: &Repo,
+    change: &FileChange,
+    index: usize,
+) -> Result<AppliedHunk, PatchError> {
+    ensure_utf8(change)?;
+    let patch = hunk_patch(change, index)?;
+    repo.git_with_stdin(
+        &["apply", "-R", "--cached", "--unidiff-zero", "-"],
+        patch.as_bytes(),
+    )
+    .map_err(|error| rejected(change, error))?;
+    Ok(AppliedHunk {
+        path: change.path.clone(),
+        hunk_index: index,
+        patch,
+    })
+}
+
 /// Revert only the focused hunk, recording the inverse on `undo`.
 ///
 /// Reverse-applies the single-hunk patch with `git apply -R --unidiff-zero -`.
