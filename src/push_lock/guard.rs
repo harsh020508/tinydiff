@@ -1396,26 +1396,49 @@ fn destructive_rm_args(root: &Path, args: &[String]) -> Option<String> {
         return None;
     }
     let root_norm = normalize_path_str(&root.to_string_lossy());
-    let root_canon = fs::canonicalize(root)
-        .ok()
-        .map(|p| normalize_path_str(&p.to_string_lossy()));
+    let root_canon = canonical_target(root);
     for target in targets {
         let cleaned = target.trim_end_matches(['/', '\\']);
         if cleaned == "." {
             return Some("tinydiff: destructive guard blocked `rm -rf .`".to_string());
         }
-        let target_norm = normalize_path_str(cleaned);
-        if target_norm == root_norm
-            || root_canon
-                .as_ref()
-                .is_some_and(|canon| canon == &target_norm)
-        {
+        let as_path = PathBuf::from(cleaned);
+        let resolved = if as_path.is_absolute() {
+            as_path
+        } else {
+            root.join(&as_path)
+        };
+        let target_norm = normalize_path_str(&resolved.to_string_lossy());
+        // `current_dir` reports the physical path on macOS (`/private/var/...`)
+        // while a shell usually types the symlinked one (`/var/...`), so the
+        // repo root must also match through its canonical form.
+        let target_canon = canonical_target(&resolved);
+        let same_root = target_norm == root_norm
+            || target_canon.as_deref() == Some(root_norm.as_str())
+            || match (&target_canon, &root_canon) {
+                (Some(target_canon), Some(root_canon)) => target_canon == root_canon,
+                _ => false,
+            };
+        if same_root {
             return Some(format!(
                 "tinydiff: destructive guard blocked `rm -rf {target}`"
             ));
         }
     }
     None
+}
+
+/// Canonical form of `path`, resolving the parent when the target is gone.
+fn canonical_target(path: &Path) -> Option<String> {
+    let canonical = match fs::canonicalize(path) {
+        Ok(path) => path,
+        Err(_) => {
+            let parent = path.parent()?;
+            let name = path.file_name()?;
+            fs::canonicalize(parent).ok()?.join(name)
+        }
+    };
+    Some(normalize_path_str(&canonical.to_string_lossy()))
 }
 
 fn normalize_path_str(raw: &str) -> String {
@@ -1428,5 +1451,37 @@ fn normalize_path_str(raw: &str) -> String {
         trimmed.to_ascii_lowercase()
     } else {
         trimmed
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// The shell may name a repo through a symlinked path (`/var/...`) while
+    /// `current_dir` reports the physical one (`/private/var/...`), as macOS
+    /// does; `rm -rf <repo>` must still be blocked.
+    #[test]
+    fn rm_rf_blocks_the_root_when_it_is_named_through_a_symlink() {
+        let base =
+            std::env::temp_dir().join(format!("tinydiff-guard-symlink-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let real = base.join("real");
+        fs::create_dir_all(&real).expect("create real dir");
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&real, &link).expect("create symlink");
+
+        let blocked = format!("rm -rf {}", link.display());
+        assert!(
+            destructive_command_reason(&real, &blocked).is_some(),
+            "expected the guard to block {blocked}"
+        );
+        let allowed = format!("rm -rf {}/sub", link.display());
+        assert!(
+            destructive_command_reason(&real, &allowed).is_none(),
+            "expected the guard to allow {allowed}"
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

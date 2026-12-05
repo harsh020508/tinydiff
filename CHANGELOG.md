@@ -48,6 +48,9 @@ All notable changes to `tinydiff` will be documented in this file.
   or updating an issue when a vendor changes its schema (S6).
 ### Fixed
 
+- The opt-in destructive guard blocks `rm -rf` of the repository root when
+  the command names it through a symlink (macOS reports `/var` as
+  `/private/var`).
 - `tinydiff setup --dry-run` mirrors only the agent config paths instead of the
   whole home directory, so the preview stays instant on machines with large
   `Downloads` or `Documents` trees.
