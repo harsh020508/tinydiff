@@ -82,7 +82,17 @@ function run(app, args) {
 
 function withSandbox(t, options) {
   const sandboxed = sandbox(options);
-  t.after(() => fs.rmSync(sandboxed.root, { recursive: true, force: true }));
+  t.after(() =>
+    fs.rmSync(sandboxed.root, {
+      recursive: true,
+      force: true,
+      // Windows keeps the handle of a just-exited `.exe` open for a moment,
+      // so a single unlink can fail with EBUSY. Retry with backoff (100 ms,
+      // 200 ms, ...) instead of flaking during teardown.
+      maxRetries: 10,
+      retryDelay: 100,
+    })
+  );
   return sandboxed.app;
 }
 
