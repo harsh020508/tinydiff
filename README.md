@@ -37,14 +37,26 @@ Install the binary, then jump straight to [Quick start](#quick-start) — there 
 **macOS / Linux**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/harsh020508/tinydiff/main/scripts/install.sh | sh
+# newest release
+curl -fsSL https://github.com/harsh020508/tinydiff/releases/latest/download/install.sh | sh
+
+# or pin the installer and the binary to one release
+curl -fsSL https://github.com/harsh020508/tinydiff/releases/download/v0.1.1/install.sh | sh
 ```
 
 **Windows (PowerShell)**
 
 ```powershell
-irm https://raw.githubusercontent.com/harsh020508/tinydiff/main/scripts/install.ps1 | iex
+# newest release
+irm https://github.com/harsh020508/tinydiff/releases/latest/download/install.ps1 | iex
+
+# or pin the installer and the binary to one release
+irm https://github.com/harsh020508/tinydiff/releases/download/v0.1.1/install.ps1 | iex
 ```
+
+Both installers accept an explicit version (`sh -s -- --version v0.1.1`,
+`-Version v0.1.1`). The installer and the archive come from the same release, so
+the pinned URL can never install a binary newer than the script you read.
 
 **Homebrew** (macOS and Linux)
 
@@ -61,6 +73,21 @@ cargo install --path .   # or: cargo install tinydiff, once the crate is publish
 `@tinydiff/cli` and `tinydiff` on crates.io are not published in this release;
 use the script installers above or `cargo install --path .` from a checkout
 until the registry tokens are configured.
+
+### Verify what you download
+
+Every archive is published with a `.sha256` file and a Sigstore build-provenance
+attestation. The installers check the checksum always, and also verify the
+attestation when `gh` is on `PATH`. To check a download yourself:
+
+```sh
+gh attestation verify tinydiff-x86_64-unknown-linux-gnu.tar.gz --repo harsh020508/tinydiff
+sha256sum -c tinydiff-x86_64-unknown-linux-gnu.tar.gz.sha256
+```
+
+The attestation binds the archive to the GitHub Actions release workflow that
+built it (`gh attestation verify` prints the workflow, commit and signer), so a
+compromised release would have to compromise the repository's OIDC identity too.
 
 ---
 
@@ -96,6 +123,14 @@ tinydiff run -- <cmd>
 ### Optional: auto-open without the prefix
 
 `tinydiff setup` is only needed if you want the rail to appear when you run `claude` or `opencode` directly instead of typing `tinydiff` in front, or if you want permanent `PreToolUse` / `BeforeTool` hooks. It wires hooks for every coding agent it detects (`--all` installs every adapter).
+
+Preview first with `--dry-run`: it prints the exact config diff (unified, per file) and writes nothing. The preview runs the real installer against a sandboxed copy of your config, so it cannot describe a change the real run would not make. `tinydiff uninstall` is the inverse: it removes only its own entries and restores each file byte-for-byte when you have not edited it since, leaving a `.tinydiff.bak` backup of the original.
+
+```sh
+tinydiff setup --all --dry-run   # show the diff, write nothing
+tinydiff setup --all             # apply it
+tinydiff uninstall               # remove it again
+```
 
 ### Everyday flow
 
@@ -217,7 +252,7 @@ tinydiff [PATH] [--all] [--width COLS] [--follow] [--theme THEME] [--agent ID] [
 tinydiff --here
 tinydiff <AGENT> [ARGS...] [--here]
 tinydiff run [--here] [--] CMD...
-tinydiff setup [AGENT...] [--agents IDS] [--all]
+tinydiff setup [AGENT...] [--agents IDS] [--all] [--dry-run]
 tinydiff uninstall [AGENT...]
 tinydiff doctor
 tinydiff theme [--explain] [--agent AGENT] [PATH]
