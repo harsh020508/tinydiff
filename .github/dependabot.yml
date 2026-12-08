@@ -9,6 +9,13 @@ updates:
     groups:
       cargo:
         patterns: ["*"]
+    ignore:
+      # windows-sys 0.101 is a second parallel release to the 0.61 that
+      # clap/anstream, arboard, notify and tempfile already resolve, so a bump
+      # adds duplicate windows-sys and windows-link entries that deny.toml's
+      # multiple-versions check forbids. Revisit when those crates move.
+      - dependency-name: "windows-sys"
+        update-types: ["version-update:semver-minor"]
 
   - package-ecosystem: npm
     directory: "/npm/tinydiff"

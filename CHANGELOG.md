@@ -2,7 +2,7 @@
 
 All notable changes to `tinydiff` will be documented in this file.
 
-## [Unreleased]
+## [0.1.1] - 2026-12-08
 
 ### Added
 
