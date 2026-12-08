@@ -87,7 +87,7 @@ echo "$doctor_out"
 
 # A failing check is always a release blocker, even on a probe runner: it
 # means the artifact itself is wrong, not that the OS refused to run it.
-if printf '%s\n' "$doctor_out" | grep -q '^fail '; then
+if grep -q '^fail ' <<<"$doctor_out"; then
   echo "::error::$target: doctor reported a failing check" >&2
   exit 1
 fi
