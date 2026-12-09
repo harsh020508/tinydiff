@@ -6,6 +6,14 @@
 #   vhs assets/demo.tape
 #
 # Output: assets/demo.gif (1280x720, ~12 seconds of the rail reacting).
+#
+# No tmux/VHS handy? The shipped demo.gif is rendered from the real
+# Ratatui buffers instead:
+#
+#   cargo run --example render_assets -- --demo
+#   node scripts/capture-demo.mjs
+#
+# (needs a headless Edge/Chrome and ffmpeg on PATH; same output file).
 
 Output assets/demo.gif
 Set Shell "bash"

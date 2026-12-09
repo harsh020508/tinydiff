@@ -8,6 +8,10 @@
 //!
 //! Run with `cargo run --example render_assets`, then
 //! `node scripts/capture-assets.mjs`.
+//!
+//! Animated demo GIF instead of the VHS tape (no tmux needed):
+//!   cargo run --example render_assets -- --demo
+//!   node scripts/capture-demo.mjs   # screenshots frames, ffmpeg -> assets/demo.gif
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -25,6 +29,10 @@ use tinydiff::theme::{self, Mode, Theme};
 use tinydiff::ui;
 
 fn main() {
+    if std::env::args().any(|arg| arg == "--demo") {
+        demo_frames();
+        return;
+    }
     let out = Path::new("target/asset-html");
     std::fs::create_dir_all(out).expect("create target/asset-html");
 
@@ -491,9 +499,14 @@ fn hero(binary_size: &str, root: &Path) -> String {
     let rail = buffer_html(&buffer, "");
     let _ = (binary_size, root);
 
+    let agent = AGENT_FULL;
     format!(
-        r#"<div class="agent" style="position:absolute;left:22px;top:22px;width:420px;height:406px">
-<span class="head">● claude code</span><span class="dim"> · tinydiff</span>
+        r#"<div class="agent" style="position:absolute;left:22px;top:22px;width:420px;height:406px">{agent}</div>
+<div class="rail" style="position:absolute;left:456px;top:22px;width:322px;height:406px">{rail}</div>"#
+    )
+}
+
+const AGENT_FULL: &str = r#"<span class="head">● claude code</span><span class="dim"> · tinydiff</span>
 <span class="dim">  feat/push-lock · ~/Downloads/tinydiff</span>
 
 <span class="accent">&gt;</span> harden push lock and add a regression test
@@ -516,9 +529,304 @@ forged tokens and expired allow files.
 Next: run the full gate and commit.
 
 <span class="accent">&gt;</span> <span class="dim">cargo clippy --all-targets -- -D warnings</span>
-</div>
-<div class="rail" style="position:absolute;left:456px;top:22px;width:322px;height:406px">{rail}</div>"#
+"#;
+
+/// Animated demo timeline: 120 frames at 10 fps = 12s. Every frame is a
+/// real `ui::draw` buffer; the motion interpolates app/agent state per
+/// frame — typed prompt, braille spinners, diff lines revealing one by
+/// one, the selection stepping down — plus caption/progress overlays
+/// with strong ease-out entrances (250ms in, faster out).
+const DEMO_FPS: f32 = 10.0;
+const DEMO_FRAMES: usize = 120;
+const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+fn seg(t: f32, a: f32, b: f32) -> f32 {
+    ((t - a) / (b - a)).clamp(0.0, 1.0)
+}
+
+fn ease_out(x: f32) -> f32 {
+    1.0 - (1.0 - x).powi(3)
+}
+
+/// Count of items revealed in window `a..b`: 0 before, `max` after.
+fn reveal(t: f32, a: f32, b: f32, max: usize) -> usize {
+    if t <= a || max == 0 {
+        return 0;
+    }
+    (1.0 + seg(t, a, b) * (max - 1) as f32).round() as usize
+}
+
+const CAPTIONS: [(f32, f32, &str, &str); 8] = [
+    (0.0, 1.7, "tinydiff", "Live diff rail for your coding agent"),
+    (
+        1.7,
+        3.4,
+        "agent edits",
+        "This turn's hunks land in the rail — live",
+    ),
+    (3.4, 4.7, "a · x", "Keep a hunk with a — revert it with x"),
+    (
+        4.7,
+        6.8,
+        "tests",
+        "Shell edits included — nothing hides in scrollback",
+    ),
+    (
+        6.8,
+        7.8,
+        "m → S",
+        "Note this hunk, then send it to the agent",
+    ),
+    (
+        7.8,
+        8.8,
+        "L",
+        "Push locked — agents blocked, your P still pushes",
+    ),
+    (8.8, 10.4, "g Tab", "Commit with the offline suggestion"),
+    (
+        10.4,
+        12.0,
+        "tinydiff",
+        "Review · revert · roll back — without leaving the terminal",
+    ),
+];
+
+fn agent_html(t: f32, frame: usize) -> String {
+    let spin = SPINNER[frame % SPINNER.len()];
+    let cursor = if frame % 6 < 3 {
+        "<span class=\"accent\">▌</span>"
+    } else {
+        ""
+    };
+    let mut lines: Vec<String> = vec![
+        "<span class=\"head\">● claude code</span><span class=\"dim\"> · tinydiff</span>"
+            .to_string(),
+        "<span class=\"dim\">  feat/push-lock · ~/Downloads/tinydiff</span>".to_string(),
+    ];
+    if t >= 0.3 {
+        lines.push(String::new());
+        let full = "harden push lock and add a regression test";
+        let n = (seg(t, 0.3, 1.4) * full.len() as f32) as usize;
+        let tail = if n < full.len() || t < 2.0 {
+            cursor
+        } else {
+            ""
+        };
+        lines.push(format!(
+            "<span class=\"accent\">&gt;</span> {}{tail}",
+            escape(&full[..n])
+        ));
+    }
+    if t >= 1.5 {
+        lines.push(String::new());
+        if t < 2.1 {
+            lines.push(format!(
+                "<span class=\"accent\">{spin}</span> Read<span class=\"dim\">(src/push_lock.rs)</span>"
+            ));
+        } else {
+            lines.push(
+                "<span class=\"dim\">●</span> Read<span class=\"dim\">(src/push_lock.rs)</span>"
+                    .to_string(),
+            );
+        }
+    }
+    if t >= 2.0 {
+        if t < 2.8 {
+            lines.push(format!(
+                "<span class=\"accent\">{spin}</span> Edit<span class=\"dim\">(src/push_lock.rs)</span>"
+            ));
+        } else {
+            lines.push(
+                "<span class=\"dim\">●</span> Edit<span class=\"dim\">(src/push_lock.rs)</span>"
+                    .to_string(),
+            );
+            lines.push(
+                "<span class=\"dim\">  ⎿  Updated with 24 additions and 6 removals</span>"
+                    .to_string(),
+            );
+        }
+    }
+    if t >= 3.3 {
+        lines.push(String::new());
+        if t < 4.0 {
+            lines.push(format!(
+                "<span class=\"accent\">{spin}</span> Write<span class=\"dim\">(src/guard.rs)</span>"
+            ));
+        } else {
+            lines.push(
+                "<span class=\"dim\">●</span> Write<span class=\"dim\">(src/guard.rs)</span>"
+                    .to_string(),
+            );
+            lines.push("<span class=\"dim\">  ⎿  Wrote 6 lines</span>".to_string());
+        }
+    }
+    if t >= 4.6 {
+        lines.push(String::new());
+        if t < 5.6 {
+            lines.push(format!(
+                "<span class=\"accent\">{spin}</span> Bash<span class=\"dim\">(cargo test push_lock)</span>"
+            ));
+            lines.push("<span class=\"dim\">  ⎿  running 5 tests</span>".to_string());
+        } else {
+            lines.push(
+                "<span class=\"dim\">●</span> Bash<span class=\"dim\">(cargo test push_lock)</span>"
+                    .to_string(),
+            );
+            lines.push(
+                "<span class=\"green\">     test result: ok. 5 passed; 0 failed</span>".to_string(),
+            );
+        }
+    }
+    for (i, text) in [
+        "The permanent escape hatch is gone. A confirmed push now",
+        "mints a one-time token, and the hook rejects legacy env,",
+        "forged tokens and expired allow files.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        if t >= 6.1 + i as f32 * 0.25 {
+            if i == 0 {
+                lines.push(String::new());
+            }
+            lines.push(text.to_string());
+        }
+    }
+    if t >= 10.7 {
+        lines.push(String::new());
+        lines.push("Next: run the full gate and commit.".to_string());
+    }
+    if t >= 11.1 {
+        lines.push(String::new());
+        lines.push(format!(
+            "<span class=\"accent\">&gt;</span> <span class=\"dim\">cargo clippy --all-targets -- -D warnings</span>{cursor}"
+        ));
+    }
+    lines.join("\n")
+}
+
+fn caption_html(t: f32) -> String {
+    let (start, end, badge, text) = CAPTIONS
+        .iter()
+        .find(|(a, b, _, _)| t >= *a && t < *b)
+        .copied()
+        .unwrap_or(CAPTIONS[CAPTIONS.len() - 1]);
+    let inn = ease_out(seg(t, start, start + 0.25));
+    let out = if end - t < 0.2 {
+        ((end - t) / 0.2).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let opacity = inn * out;
+    let x = (1.0 - inn) * 26.0;
+    format!(
+        r#"<div style="position:absolute;left:16px;top:376px;width:768px;height:34px;opacity:{opacity:.2};transform:translateX({x:.0}px)"><span style="display:inline-block;padding:3px 10px;border:1px solid #2a2d33;border-radius:999px;background:#15171c;color:#e0a458;font-size:12px;font-weight:600;margin-right:12px">{badge}</span><span style="font-size:15px;color:#e3e5e8;font-weight:600">{text}</span></div>"#
     )
+}
+
+fn rail_ring(t: f32) -> String {
+    const BEATS: [(f32, f32, &str); 3] = [
+        (6.8, 7.8, "224,164,88"),
+        (7.8, 8.8, "224,164,88"),
+        (8.8, 10.4, "79,166,106"),
+    ];
+    for (a, b, rgb) in BEATS {
+        if t >= a && t < b {
+            let alpha = 0.45 + 0.35 * (t * 7.0).sin();
+            return format!(
+                ";box-shadow:0 0 0 2px rgba({rgb},{alpha:.2}),0 0 26px rgba({rgb},{:.2})",
+                alpha * 0.55
+            );
+        }
+    }
+    String::new()
+}
+
+fn demo_frame(frame: usize) -> String {
+    let t = frame as f32 / DEMO_FPS;
+    let mut app = base_app(theme::agent_default("opencode", Mode::Dark), "claude");
+    let all = demo_files();
+    let mut files = Vec::new();
+    let r1 = reveal(t, 1.7, 3.3, all[0].hunks[0].lines.len());
+    if r1 > 0 {
+        let mut f = all[0].clone();
+        f.hunks[0].lines.truncate(r1);
+        files.push(f);
+    }
+    let r2 = reveal(t, 3.4, 4.5, all[1].hunks[0].lines.len());
+    if r2 > 0 {
+        let mut f = all[1].clone();
+        f.hunks[0].lines.truncate(r2);
+        files.push(f);
+    }
+    let r3 = reveal(t, 4.7, 5.3, all[2].hunks[0].lines.len());
+    if r3 > 0 {
+        let mut f = all[2].clone();
+        f.hunks[0].lines.truncate(r3);
+        files.push(f);
+    }
+    populate(&mut app, Scope::Turn, files);
+    app.selected = if t < 1.7 {
+        0
+    } else if t < 3.3 {
+        3 + r1.saturating_sub(1)
+    } else if t < 4.7 {
+        13
+    } else {
+        6
+    };
+    app.staged_count = if t >= 5.6 { 2 } else { 0 };
+    app.ahead_count = if t >= 10.4 { 1 } else { 0 };
+    app.undo_len = if t >= 6.8 { 2 } else { 0 };
+    if t >= 6.8 {
+        add_note(&mut app);
+    }
+    if (7.8..8.8).contains(&t) {
+        app.toast = Some(Toast {
+            text: "Push locked — AI blocked (P still pushes)".to_string(),
+            at: Instant::now(),
+            error: false,
+        });
+    }
+    if (8.8..10.4).contains(&t) {
+        let suggestion = "harden push lock token handling";
+        let n = (seg(t, 9.5, 10.1) * suggestion.len() as f32) as usize;
+        app.prompt = Some(Prompt {
+            kind: PromptKind::CommitMessage {
+                staged: 2,
+                suggestion: suggestion.to_string(),
+            },
+            input: suggestion[..n].to_string(),
+        });
+    }
+    let buffer = render(&mut app, 48, 18);
+    let rail = buffer_html(&buffer, "");
+    let agent = agent_html(t, frame);
+    let caption = caption_html(t);
+    let ring = rail_ring(t);
+    let pct = t / 12.0 * 100.0;
+    format!(
+        r#"<div class="agent" style="position:absolute;left:16px;top:16px;width:400px;height:336px;font-size:11px;line-height:16px">{agent}</div>
+<div class="rail" style="position:absolute;left:428px;top:16px;width:356px;height:336px{ring}">{rail}</div>
+{caption}
+<div style="position:absolute;left:16px;top:430px;width:768px;height:3px;background:#1c1e22;border-radius:2px"><div style="height:100%;width:{pct:.1}%;background:#e0a458;border-radius:2px"></div></div>"#
+    )
+}
+
+fn demo_frames() {
+    let out = Path::new("target/demo-html");
+    std::fs::create_dir_all(out).expect("create target/demo-html");
+    for frame in 0..DEMO_FRAMES {
+        write_page(
+            out,
+            &format!("demo-{frame:03}.html"),
+            800,
+            450,
+            &demo_frame(frame),
+        );
+    }
+    println!("rendered {DEMO_FRAMES} demo frames into {}", out.display());
 }
 
 fn push_state(locked: bool, toast: &str) -> String {
