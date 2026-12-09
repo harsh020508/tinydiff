@@ -118,6 +118,11 @@ All notable changes to `tinydiff` will be documented in this file.
   whole home directory, so the preview stays instant on machines with large
   `Downloads` or `Documents` trees.
 
+- The release workflow installs `cross` again (Dependabot replaced the
+  action's `cross` tag with a SHA and dropped the `tool` input), runs the
+  artifact smoke test with `bash` instead of `sh`, and treats a binary the
+  runner cannot execute as a probe skip rather than a failure.
+
 ## [0.1.0] - 2026-11-29
 
 ### Review rail
