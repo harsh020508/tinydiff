@@ -66,7 +66,7 @@ Your own confirmed `P` push inside the rail still works: `tinydiff` mints a shor
 
 > **Scope note:** Push Lock is a defense-in-depth guardrail against agent mistakes, not an OS sandbox. Optional branch/remote scoping (`protected_branches`, `protected_remotes`) and opt-in destructive-command blocking (`destructive_guard`) can be configured in `~/.config/tinydiff/config.toml` (`tinydiff config --print`). Custom `core.hooksPath` repos, non-shell `pre-push` hooks, `--no-verify` outside guarded shells, and third-party API CLIs such as `gh pr create` are documented in [docs/PUSH_LOCK.md](docs/PUSH_LOCK.md) and [SECURITY.md](SECURITY.md).
 
-![Push Lock toggle states](assets/feature-push-lock.png)
+![Push Lock toggle states — Push: Locked vs Push: Open](assets/feature-push-lock.png)
 
 ### Stage, smart commit (`Tab` suggestions), push & secret guard
 
@@ -87,7 +87,7 @@ Press `b` to open an inline numbered picker of local branches. Clean working tre
 
 `tinydiff` reads the paired agent's active theme and updates live when the agent writes an atomic `/theme` change. Use `--theme terminal` for OSC 11 terminal-native colors, choose accessibility presets (`high-contrast`, `high-contrast-light`, `monochrome`), or set `NO_COLOR=1` for reverse-video monochrome rendering. Run `tinydiff theme --explain` to inspect the resolved palette, source, and watched paths. Built-in presets cover common OpenCode, Claude, Codex, Gemini, and terminal palettes.
 
-![Curated Dark, Light, Claude, and Everforest themes](assets/themes-showcase.png)
+![OpenCode Dark, GitHub Light, Claude Dark, and Everforest themes](assets/themes-showcase.png)
 
 ---
 
