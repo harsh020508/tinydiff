@@ -66,7 +66,22 @@ export TINYDIFF_AUTO=0
 cd "$tmp"
 
 echo "smoke: $bin --version"
-if ! out="$("$bin" --version 2>&1)"; then
+set +e
+out="$("$bin" --version 2>&1)"
+version_status=$?
+set -e
+if [ "$version_status" -ne 0 ]; then
+  # A probe runner may simply refuse to execute a foreign architecture
+  # (an arm64 Windows binary on an x64 runner reports "Exec format error"
+  # with status 126). That is not a packaging defect, so skip it; a
+  # binary that runs but prints the wrong version still fails below.
+  if [ "$mode" = "probe" ] && {
+    [ "$version_status" -eq 126 ] || [ "$version_status" -eq 127 ] ||
+    grep -qiE 'cannot execute binary file|exec format error|not a valid win32 application' <<<"$out"
+  }; then
+    echo "::warning::$target: cannot execute this artifact on this runner (exit $version_status); smoke skipped"
+    exit 0
+  fi
   echo "::error::$target: --version failed" >&2
   echo "$out" >&2
   exit 1
