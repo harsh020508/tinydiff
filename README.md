@@ -8,7 +8,7 @@ A slim, always-on terminal git diff rail that opens alongside CLI coding agents 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue?style=flat)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-6e7681?style=flat)](#install)
 
-[Why tinydiff](#why-tinydiff) · [Install](#install) · [Quick start](#quick-start) · [Features](#features) · [Themes](#themes) · [Keybindings](#keybindings) · [Agents & Terminals](#supported-agents-and-terminals) · [Under the hood](#under-the-hood)
+[Why tinydiff](#why-tinydiff) · [Features](#features) · [Themes](#themes) · [Install](#install) · [Quick start](#quick-start) · [Keybindings](#keybindings) · [Agents & Terminals](#supported-agents-and-terminals) · [Under the hood](#under-the-hood)
 
 ![tinydiff showcase — live diff rail beside CLI coding agent, @file:lines notes, 3-layer AI Push Lock, and theme sync](assets/demo.gif)
 
@@ -27,6 +27,67 @@ I hit a few of these walls myself while using CLI coding agents, and kept seeing
 | **"Never push" in `CLAUDE.md` is not a lock**<br>Agents ignore written rules and slip past naive deny lists via `git -C`, shell wrappers, aliases, or `--no-verify`.<br><sub>[r/ClaudeCode — pushed anyway](https://www.reddit.com/r/ClaudeCode/comments/1x5pm53/my_agent_pushed_to_git_after_i_told_it_not_to/) · [r/ClaudeCode — `git -C` bypass](https://www.reddit.com/r/ClaudeCode/comments/1x5tbps/your_deny_rule_for_git_push_doesnt_stop_git_c/) · [r/ClaudeCode — unauthorized commits](https://www.reddit.com/r/ClaudeCode/comments/1sqtmjf/stop_commit_without_permission/)</sub> | **Multi-layer AI Push Lock (`L`)**<br>Blocks agent pushes across a one-time-token `pre-push` hook, hardened pre-tool guard, and `PATH` git shim (`tinydiff run`), while your own confirmed `P` push still goes through. |
 | **Unignored `.env` files slip into commits**<br>When moving fast with AI staging, local secrets can hit the index before anyone reads `git status`.<br><sub>[r/ClaudeAI — committing `.env`](https://www.reddit.com/r/ClaudeAI/comments/1ps32uj/just_claude_casually_wanting_to_commit_the_env/) · [r/ClaudeAI — default reads](https://www.reddit.com/r/ClaudeAI/comments/1lgudw2/security_claude_code_reads_env_files_by_default/) · [X @matthieunapoli](https://x.com/matthieunapoli/status/1990092916690501957)</sub> | **Pre-stage & pre-commit `.env` guard**<br>Prompts `[y/N]` before staging (`A`) or committing (`g`) any unignored `.env` / `.env.*` file, while letting safe templates like `.env.example` pass untouched. |
 | **Branch juggling breaks review flow**<br>Switching branches or carrying dirty edits by hand mid-session is tedious and easy to botch across agent worktrees.<br><sub>[r/ClaudeCode — worktree cleanup](https://www.reddit.com/r/ClaudeCode/comments/1xmvmyk/the_scary_part_of_parallel_agents_in_worktrees_is/)</sub> | **Safe in-rail branch picker (`b`)**<br>Lists local branches in place and gates dirty-tree carryover (`git switch --merge`) behind an explicit `[y/N]` prompt—never force-resetting uncommitted work. |
+
+---
+
+## Features
+
+### Live diff rail & five review scopes
+
+The rail tracks the focused repository and agent automatically, redraws on debounced filesystem events, and keeps numbered tabs (`1`–`4`) for recent repositories. Press `Tab` or click the row-two pills to switch scopes:
+
+- **Turn** — changes since the latest shadow turn checkpoint.
+- **Unreviewed** — unstaged worktree changes plus untracked files.
+- **Staged** — index changes relative to `HEAD` (`x` unstages a single hunk back to the worktree).
+- **All (HEAD)** — every change relative to `HEAD`.
+- **Last Commit** — `HEAD~1..HEAD` (or the root commit).
+
+Jump directly between hunks (`n`/`p`), files (`f`/`F`), noted hunks (`@`), or unreviewed files (`U`), filter paths live with `/` (`Esc` clears), and mark reviewed hunks persistently with `r`. Clamp width with `--width`, resize the multiplexer pane with `[` / `]`, and keep narrow rails readable with word-level highlights, lightweight syntax tinting, line wrap (`w`), and one-line ticker mode (`z`).
+
+### Shadow turn checkpoints, durable rollback & revert journal
+
+- **Whole-turn checkpoints (`s` / `R` / `u`):** `s` captures a manual snapshot; `R` rolls back or opens an inline checkpoint picker across attributed turns via a temporary `GIT_INDEX_FILE` and `refs/tinydiff/turns/*` without touching `HEAD`, `.git/index`, or `git stash`. Pressing `u` restores the pre-rollback tree; `tinydiff turns --list` and `tinydiff turns --rollback <id>` expose the same history on the CLI.
+- **Race-safe hunk reverts (`x`):** Before writing to disk, `tinydiff` verifies the target hunk against the current file with `git apply -R --check`. If the agent edited the file underneath the rail, it aborts with `file changed, refreshed` instead of corrupting the file.
+- **Persistent revert journal:** Every `x` revert writes its inverse patch (including full untracked file contents) to `.git/tinydiff/undo/` (`0600` on Unix) before modifying disk. Even after closing or restarting the rail, recover reverts via `u`, `tinydiff undo --list`, or `tinydiff undo --restore <id>` (keeps the newest 50 entries, prunes anything older than 7 days).
+
+### Multi-hunk review feedback to the agent
+
+Press `m` to attach a note to any hunk across multiple files (`M` clears the queue), then press `S` to dispatch a structured `@file:lines` review prompt straight into the adjacent agent pane. Paste is bracketed and `tinydiff` **never sends Enter**, so the feedback waits in the agent's input box for your review. Outside a supported multiplexer, `S` copies the prompt to your clipboard.
+
+### AI Push Lock (`L`)
+
+Click the `Push: Locked` / `Push: Open` pill in row two or press `L`. While locked, `tinydiff` enforces three layers:
+
+- **Managed Git hook:** Installs a fenced `pre-push` block in the repository's shared `.git/hooks/pre-push` — the same file for every linked worktree — and stores lock state in the common git directory (leaving `git status` clean).
+- **Hardened pre-tool guard:** Blocks agent pushes in Claude Code (`PreToolUse`), OpenCode (`tool.execute.before`), and Gemini/Qwen (`BeforeTool`), seeing through leading `VAR=val` assignments, `env`/`sudo`/`xargs` wrappers, `sh -c`/`eval`, quoted payloads, git aliases, and `git submodule foreach`.
+- **Session `PATH` shim:** Wraps `git` in a temporary directory for any agent launched through `tinydiff run`, and forwards the real argv (quoted paths included) to the guard.
+
+Your own confirmed `P` push inside the rail still works: `tinydiff` mints a short-lived one-time nonce in `.git/tinydiff-push-allow` (`0600`), passes `TINYDIFF_PUSH_TOKEN` only to its own `git push` child process, and removes the file immediately on success, failure, or panic. The legacy `TINYDIFF_ALLOW_PUSH=1` value is rejected.
+
+> **Scope note:** Push Lock is a defense-in-depth guardrail against agent mistakes, not an OS sandbox. Optional branch/remote scoping (`protected_branches`, `protected_remotes`) and opt-in destructive-command blocking (`destructive_guard`) can be configured in `~/.config/tinydiff/config.toml` (`tinydiff config --print`). Custom `core.hooksPath` repos, non-shell `pre-push` hooks, `--no-verify` outside guarded shells, and third-party API CLIs such as `gh pr create` are documented in [docs/PUSH_LOCK.md](docs/PUSH_LOCK.md) and [SECURITY.md](SECURITY.md).
+
+![Push Lock toggle states](assets/feature-push-lock.png)
+
+### Stage, smart commit (`Tab` suggestions), push & secret guard
+
+- `a` stages one hunk; `A` stages all changes (`x` unstages one hunk in the `Staged` scope).
+- `g` opens the inline commit prompt with a deterministic, offline commit message suggestion — hit `Tab` to accept and `Enter` to commit.
+- `P` previews the target branch and commit count and requires `[y/N]` confirmation before running a non-force push.
+- **Secret & `.env` safety check:** Before `A` stages or `g` commits, any unignored `.env`, `.env.*`, `.pem`, `.key`, private key header, or common API token pattern (AWS, GitHub, Slack, Stripe) triggers an explicit `[y/N]` confirmation. Safe templates (`.env.example`, `.env.sample`, `.env.template`, `.env.dist`) pass without nagging.
+
+### Safe local branch switching (`b`)
+
+Press `b` to open an inline numbered picker of local branches. Clean working trees switch immediately with `git switch`; dirty working trees show an explicit `[y/N]` prompt to carry edits with `git switch --merge` rather than discarding uncommitted work.
+
+![Commit suggestions, branch switcher, and .env guard](assets/feature-workflow.png)
+
+---
+
+## Themes
+
+`tinydiff` reads the paired agent's active theme and updates live when the agent writes an atomic `/theme` change. Use `--theme terminal` for OSC 11 terminal-native colors, choose accessibility presets (`high-contrast`, `high-contrast-light`, `monochrome`), or set `NO_COLOR=1` for reverse-video monochrome rendering. Run `tinydiff theme --explain` to inspect the resolved palette, source, and watched paths. Built-in presets cover common OpenCode, Claude, Codex, Gemini, and terminal palettes.
+
+![Curated Dark, Light, Claude, and Everforest themes](assets/themes-showcase.png)
 
 ---
 
@@ -138,67 +199,6 @@ tinydiff uninstall               # remove it again
 2. **Review hunks** — scroll (`↑`/`↓`) or click: `a` keeps a hunk, `x` reverts it, `u` restores it, `m` → `S` sends review notes back to the agent, and `R` rolls back the full turn.
 3. **Commit & push** — `g` opens the commit prompt (`Tab` accepts the offline suggestion); `P` → `y` pushes cleanly.
 4. **Lock pushes** — press `L` or click the `Push: Locked` pill in row two to keep agents from pushing mid-task.
-
----
-
-## Features
-
-### Live diff rail & five review scopes
-
-The rail tracks the focused repository and agent automatically, redraws on debounced filesystem events, and keeps numbered tabs (`1`–`4`) for recent repositories. Press `Tab` or click the row-two pills to switch scopes:
-
-- **Turn** — changes since the latest shadow turn checkpoint.
-- **Unreviewed** — unstaged worktree changes plus untracked files.
-- **Staged** — index changes relative to `HEAD` (`x` unstages a single hunk back to the worktree).
-- **All (HEAD)** — every change relative to `HEAD`.
-- **Last Commit** — `HEAD~1..HEAD` (or the root commit).
-
-Jump directly between hunks (`n`/`p`), files (`f`/`F`), noted hunks (`@`), or unreviewed files (`U`), filter paths live with `/` (`Esc` clears), and mark reviewed hunks persistently with `r`. Clamp width with `--width`, resize the multiplexer pane with `[` / `]`, and keep narrow rails readable with word-level highlights, lightweight syntax tinting, line wrap (`w`), and one-line ticker mode (`z`).
-
-### Shadow turn checkpoints, durable rollback & revert journal
-
-- **Whole-turn checkpoints (`s` / `R` / `u`):** `s` captures a manual snapshot; `R` rolls back or opens an inline checkpoint picker across attributed turns via a temporary `GIT_INDEX_FILE` and `refs/tinydiff/turns/*` without touching `HEAD`, `.git/index`, or `git stash`. Pressing `u` restores the pre-rollback tree; `tinydiff turns --list` and `tinydiff turns --rollback <id>` expose the same history on the CLI.
-- **Race-safe hunk reverts (`x`):** Before writing to disk, `tinydiff` verifies the target hunk against the current file with `git apply -R --check`. If the agent edited the file underneath the rail, it aborts with `file changed, refreshed` instead of corrupting the file.
-- **Persistent revert journal:** Every `x` revert writes its inverse patch (including full untracked file contents) to `.git/tinydiff/undo/` (`0600` on Unix) before modifying disk. Even after closing or restarting the rail, recover reverts via `u`, `tinydiff undo --list`, or `tinydiff undo --restore <id>` (keeps the newest 50 entries, prunes anything older than 7 days).
-
-### Multi-hunk review feedback to the agent
-
-Press `m` to attach a note to any hunk across multiple files (`M` clears the queue), then press `S` to dispatch a structured `@file:lines` review prompt straight into the adjacent agent pane. Paste is bracketed and `tinydiff` **never sends Enter**, so the feedback waits in the agent's input box for your review. Outside a supported multiplexer, `S` copies the prompt to your clipboard.
-
-### AI Push Lock (`L`)
-
-Click the `Push: Locked` / `Push: Open` pill in row two or press `L`. While locked, `tinydiff` enforces three layers:
-
-- **Managed Git hook:** Installs a fenced `pre-push` block in the repository's shared `.git/hooks/pre-push` — the same file for every linked worktree — and stores lock state in the common git directory (leaving `git status` clean).
-- **Hardened pre-tool guard:** Blocks agent pushes in Claude Code (`PreToolUse`), OpenCode (`tool.execute.before`), and Gemini/Qwen (`BeforeTool`), seeing through leading `VAR=val` assignments, `env`/`sudo`/`xargs` wrappers, `sh -c`/`eval`, quoted payloads, git aliases, and `git submodule foreach`.
-- **Session `PATH` shim:** Wraps `git` in a temporary directory for any agent launched through `tinydiff run`, and forwards the real argv (quoted paths included) to the guard.
-
-Your own confirmed `P` push inside the rail still works: `tinydiff` mints a short-lived one-time nonce in `.git/tinydiff-push-allow` (`0600`), passes `TINYDIFF_PUSH_TOKEN` only to its own `git push` child process, and removes the file immediately on success, failure, or panic. The legacy `TINYDIFF_ALLOW_PUSH=1` value is rejected.
-
-> **Scope note:** Push Lock is a defense-in-depth guardrail against agent mistakes, not an OS sandbox. Optional branch/remote scoping (`protected_branches`, `protected_remotes`) and opt-in destructive-command blocking (`destructive_guard`) can be configured in `~/.config/tinydiff/config.toml` (`tinydiff config --print`). Custom `core.hooksPath` repos, non-shell `pre-push` hooks, `--no-verify` outside guarded shells, and third-party API CLIs such as `gh pr create` are documented in [docs/PUSH_LOCK.md](docs/PUSH_LOCK.md) and [SECURITY.md](SECURITY.md).
-
-![Push Lock toggle states](assets/feature-push-lock.png)
-
-### Stage, smart commit (`Tab` suggestions), push & secret guard
-
-- `a` stages one hunk; `A` stages all changes (`x` unstages one hunk in the `Staged` scope).
-- `g` opens the inline commit prompt with a deterministic, offline commit message suggestion — hit `Tab` to accept and `Enter` to commit.
-- `P` previews the target branch and commit count and requires `[y/N]` confirmation before running a non-force push.
-- **Secret & `.env` safety check:** Before `A` stages or `g` commits, any unignored `.env`, `.env.*`, `.pem`, `.key`, private key header, or common API token pattern (AWS, GitHub, Slack, Stripe) triggers an explicit `[y/N]` confirmation. Safe templates (`.env.example`, `.env.sample`, `.env.template`, `.env.dist`) pass without nagging.
-
-### Safe local branch switching (`b`)
-
-Press `b` to open an inline numbered picker of local branches. Clean working trees switch immediately with `git switch`; dirty working trees show an explicit `[y/N]` prompt to carry edits with `git switch --merge` rather than discarding uncommitted work.
-
-![Commit suggestions, branch switcher, and .env guard](assets/feature-workflow.png)
-
----
-
-## Themes
-
-`tinydiff` reads the paired agent's active theme and updates live when the agent writes an atomic `/theme` change. Use `--theme terminal` for OSC 11 terminal-native colors, choose accessibility presets (`high-contrast`, `high-contrast-light`, `monochrome`), or set `NO_COLOR=1` for reverse-video monochrome rendering. Run `tinydiff theme --explain` to inspect the resolved palette, source, and watched paths. Built-in presets cover common OpenCode, Claude, Codex, Gemini, and terminal palettes.
-
-![Curated Dark, Light, Claude, and Everforest themes](assets/themes-showcase.png)
 
 ---
 
