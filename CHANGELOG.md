@@ -36,6 +36,10 @@ All notable changes to `tinydiff` will be documented in this file.
 - Architecture and Push Lock documentation (`docs/ARCHITECTURE.md`,
   `docs/PUSH_LOCK.md`), GitHub issue/PR templates, `CODE_OF_CONDUCT.md`, and
   `justfile`.
+- Animated `assets/demo.gif` (1280x720, 12s at 10fps) rendered from the real
+  Ratatui buffers — `cargo run --example render_assets -- --demo` then
+  `node scripts/capture-demo.mjs` — replacing the never-rendered VHS demo
+  placeholder as the README hero visual.
 
 ### Changed
 
