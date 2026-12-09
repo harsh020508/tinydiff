@@ -10,7 +10,7 @@ A slim, always-on terminal git diff rail that opens alongside CLI coding agents 
 
 [Why tinydiff](#why-tinydiff) · [Install](#install) · [Quick start](#quick-start) · [Features](#features) · [Themes](#themes) · [Keybindings](#keybindings) · [Agents & Terminals](#supported-agents-and-terminals) · [Under the hood](#under-the-hood)
 
-![tinydiff side-by-side preview](assets/hero-preview.png)
+![tinydiff showcase — live diff rail beside CLI coding agent, @file:lines notes, 3-layer AI Push Lock, and theme sync](assets/demo.gif)
 
 ---
 
