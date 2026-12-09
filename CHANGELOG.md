@@ -2,7 +2,7 @@
 
 All notable changes to `tinydiff` will be documented in this file.
 
-## [0.1.1] - 2026-12-08
+## [0.1.1] - 2026-12-09
 
 ### Added
 
@@ -46,16 +46,27 @@ All notable changes to `tinydiff` will be documented in this file.
 - A scheduled `agent-drift` workflow installs the latest npm-distributed agent
   CLIs, previews their hooks with `setup --dry-run` and runs `doctor`, opening
   or updating an issue when a vendor changes its schema (S6).
-### Fixed
-
-- The opt-in destructive guard blocks `rm -rf` of the repository root when
-  the command names it through a symlink (macOS reports `/var` as
-  `/private/var`).
-- `tinydiff setup --dry-run` mirrors only the agent config paths instead of the
-  whole home directory, so the preview stays instant on machines with large
-  `Downloads` or `Documents` trees.
-
-## [0.1.1] - 2026-12-03
+- The release workflow now regenerates the Homebrew formula from the
+  published checksums and commits it to the tap, skipping with a warning
+  when `HOMEBREW_TAP_TOKEN` is absent (D2).
+- Every `git` invocation goes through one shared command builder, which sets
+  `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`, `core.quotepath=false` and
+  `LC_ALL=C`, so background reads no longer take the agent's index lock and
+  parsed output is never localized (R3, B6).
+- README drops the stale binary-size and test-count claims and the unused demo
+  placeholder, and documents the installer setup flag and the real Push Lock
+  limits. SECURITY.md gains supported versions, a response timeline and the new
+  worktree/non-shell/indirection limits.
+- CI moves the upstream theme drift check to its own scheduled, non-blocking
+  workflow, runs tests on the MSRV job, and adds Dependabot. The release
+  workflow scopes `contents: write` to the release job and records skipped
+  registry publishes in the job summary.
+- CI gains a `lint` job that runs `cargo audit`, `cargo deny check` against a
+  reviewed `deny.toml`, `actionlint` and `shellcheck` on the workflows and
+  installer scripts.
+- Every workflow action is pinned to a full commit SHA with its release tag in
+  a trailing comment, so a moved tag cannot change what runs while Dependabot
+  still opens the bump pull requests.
 
 ### Fixed
 
@@ -100,30 +111,12 @@ All notable changes to `tinydiff` will be documented in this file.
 - `tinydiff --here` without an agent now splits the rail into the current
   terminal, instead of failing as an unknown clap flag while the in-app help
   lists `--here` as a CLI surface.
-
-### Changed
-
-- The release workflow now regenerates the Homebrew formula from the
-  published checksums and commits it to the tap, skipping with a warning
-  when `HOMEBREW_TAP_TOKEN` is absent (D2).
-- Every `git` invocation goes through one shared command builder, which sets
-  `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`, `core.quotepath=false` and
-  `LC_ALL=C`, so background reads no longer take the agent's index lock and
-  parsed output is never localized (R3, B6).
-- README drops the stale binary-size and test-count claims and the unused demo
-  placeholder, and documents the installer setup flag and the real Push Lock
-  limits. SECURITY.md gains supported versions, a response timeline and the new
-  worktree/non-shell/indirection limits.
-- CI moves the upstream theme drift check to its own scheduled, non-blocking
-  workflow, runs tests on the MSRV job, and adds Dependabot. The release
-  workflow scopes `contents: write` to the release job and records skipped
-  registry publishes in the job summary.
-- CI gains a `lint` job that runs `cargo audit`, `cargo deny check` against a
-  reviewed `deny.toml`, `actionlint` and `shellcheck` on the workflows and
-  installer scripts.
-- Every workflow action is pinned to a full commit SHA with its release tag in
-  a trailing comment, so a moved tag cannot change what runs while Dependabot
-  still opens the bump pull requests.
+- The opt-in destructive guard blocks `rm -rf` of the repository root when
+  the command names it through a symlink (macOS reports `/var` as
+  `/private/var`).
+- `tinydiff setup --dry-run` mirrors only the agent config paths instead of the
+  whole home directory, so the preview stays instant on machines with large
+  `Downloads` or `Documents` trees.
 
 ## [0.1.0] - 2026-11-29
 
