@@ -22,6 +22,13 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 3
+    ignore:
+      # The launcher depends only on the six @tinydiff/* platform packages,
+      # which the release workflow publishes. Until v0.1.1 is on npm the
+      # registry answers 404 for every one of them, so each run fails with
+      # "dependency_file_not_resolvable". Drop this ignore once the packages
+      # exist on npm.
+      - dependency-name: "@tinydiff/*"
 
   - package-ecosystem: github-actions
     directory: "/"
