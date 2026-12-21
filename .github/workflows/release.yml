@@ -131,7 +131,7 @@ jobs:
 
       - name: Install cross
         if: matrix.tool == 'cross'
-        uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
         with:
           tool: cross
 
@@ -244,7 +244,7 @@ jobs:
           cp scripts/install.sh scripts/install.ps1 dist/
           ls -l dist/install.sh dist/install.ps1
 
-      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           body_path: RELEASE_NOTES.md
           files: dist/*
